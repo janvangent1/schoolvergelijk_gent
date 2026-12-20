@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Woar stéék ek mijne klêne op schol</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="viz-root">
+<header id="hdr"></header>
+<p class="sub" id="lijstUitleg"></p>
+<section class="card welcome" id="welcome" aria-live="polite"></section>
+<main id="main" class="needs-origin">
+
+<section class="card controls" aria-label="Gewichten en filters">
+  <div class="ctl-title">Wat vind je belangrijk? <span class="muted">Schuif de gewichten, dan herrekent de ranking.</span></div>
+  <div class="sliders" id="sliders"></div>
+  <div class="filters">
+    <label class="qsl">Kwaliteit van de fietsroute telt
+      <span class="muted small">alleen afstand</span>
+      <input type="range" id="w_q" min="0" max="2" step="0.25">
+      <span class="muted small">zwaar</span>
+      <output id="w_q_out"></output>
+    </label>
+  </div>
+  <div class="filters">
+    <label>Max. fietsafstand <select id="f_km"><option value="99">alle</option><option value="5">≤ 5 km</option><option value="6">≤ 6 km</option><option value="8">≤ 8 km</option><option value="12">≤ 12 km</option></select></label>
+    <label id="f_tech_l"><input type="checkbox" id="f_tech" checked> toon technische school (Glorieux)</label>
+    <label id="f_a_l"><input type="checkbox" id="f_a"> enkel scholen zonder B-stroom</label>
+    <label><input type="checkbox" id="f_old" checked> toon scholen met enkel een oud verslag</label>
+    <button id="resetBtn" class="ghost">Standaard­gewichten</button>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>Ranking</h2>
+    <div class="legend" id="rankLegend"></div>
+  </div>
+  <p class="muted small">Elke balk is de totaalscore (0–100). De gekleurde stukken tonen hoeveel elk criterium bijdraagt. Klik een school om ze op de kaart te tonen, of op <b>Fiche →</b> voor alle details.</p>
+  <div id="ranking" class="ranking" role="table" aria-label="Ranking van scholen"></div>
+</section>
+
+<section class="grid2">
+  <div class="card mapcard">
+    <div class="card-head">
+      <h2>Fietsroute <span id="mapTitle" class="muted"></span></h2>
+      <div class="maptoggles">
+        <label><input type="checkbox" id="t_all"> alle routes in kleur</label>
+        <label><input type="checkbox" id="t_kas" checked> kasseien/onverhard</label>
+      </div>
+    </div>
+    <div id="map"></div>
+    <div class="legend route-legend" id="mapLegend"></div>
+  </div>
+  <div class="card detail" id="detail"></div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Fietsroutes vergeleken</h2><div class="legend" id="routeLegend2"></div></div>
+  <p class="muted small">Gesorteerd op <b>fietsroutescore</b>: die combineert afstand en kwaliteit via de <i>gevoelsafstand</i>. Elke meter telt mee, maar een meter op een rustige straat telt ×1,3, op een drukkere weg ×2, op een hoofdweg zonder fietspad ×3, en kasseien +0,2 (bij standaardinstelling van de schuif hierboven). Een korte route wint dus, tenzij ze over slechte wegen gaat. Reistijd aan 14 km/u.</p>
+  <div id="routeBars" class="routebars"></div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Inspectie-oordelen per criterium</h2><div class="legend" id="levelLegend"></div></div>
+  <p class="muted small">Recentste doorlichting. Bij de onderwijsleerpraktijk is het gemiddelde genomen over de onderzochte vakken. Welke vakken onderzocht werden, verschilt per school (zie de fiche). <b>STEM/techniek</b> = gemiddelde over de onderzochte wiskunde-, wetenschaps-, technologie- en technische onderdelen.</p>
+  <div class="matrix-wrap"><table id="matrix" class="matrix"></table></div>
+</section>
+
+<section class="grid2">
+  <div class="card">
+    <div class="card-head"><h2>Kwaliteit versus fietsroute</h2></div>
+    <p class="muted small">Linksboven = korte gevoelsafstand én sterk inspectieoordeel.</p>
+    <div id="scatter" class="scatter"></div>
+  </div>
+  <div class="card notes">
+    <h2>Hoe lees je dit?</h2>
+    <ul>
+      <li><b>Inspectieoordeel</b>: de doorlichting gebruikt een schaal van 4 niveaus (beneden, benadert, volgens, overstijgt de verwachting). De score is het gemiddelde van alle beoordeelde criteria, herschaald naar 0–100, met +8 voor een <i>gunstig advies</i>, 0 voor <i>gunstig met tekorten</i> en −20 voor een <i>ongunstig advies</i>. Scholen met enkel een ouder verslag (ander formaat, zonder schaal) krijgen een neutrale 45 (25 bij een ongunstig advies).</li>
+      <li id="noteAanbod"></li>
+      <li><b>Fietsroute</b>: route volgens BRouter (profiel <i>trekking</i>, mijdt drukke wegen). Waar de doorsteek over het terrein van AZ Sint-Lucas korter uitkomt, wordt die gebruikt. De score volgt de gevoelsafstand: ≤ 2,5 km = 100, <span id="noteMax"></span> km of meer = 0.</li>
+      <li>Een doorlichting is een momentopname. Elke school wordt op <i>andere</i> vakken onderzocht. Een ongunstig advies betekent dat de school onder externe begeleiding moet werken aan tekorten, niet dat ze sluit.</li>
+      <li>Wegtypes komen uit OpenStreetMap en kunnen onvolledig zijn. Fiets de route zeker eens samen.</li>
+    </ul>
+    <p class="muted small" id="sources"></p>
+  </div>
+</section>
+</main>
+<footer class="muted small" id="foot"></footer>
+</div>
+<div id="tip" class="tip" role="tooltip" hidden></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="data.js"></script>
+<script src="common.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

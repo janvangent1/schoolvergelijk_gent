@@ -1,0 +1,8 @@
+# downloads (PDF's, schoolpagina's) en berekende routes; die laatste bevatten de coördinaten van ingegeven adressen
+data/cache/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
