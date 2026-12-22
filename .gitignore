@@ -6,3 +6,9 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+deploy/deploy_config.json
+
+# bezoekersstatistieken van de beheerpagina (geen IP-adressen, maar wel eigen data)
+data/stats.json
+data/*.tmp
+data/*.broken-*

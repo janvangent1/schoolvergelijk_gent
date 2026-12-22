@@ -2,6 +2,8 @@
 
 Bronnen:
 - Onderwijsaanbod (Vlaams Ministerie van Onderwijs): doorlichtingsverslagen, studieaanbod, campussen, contact
+- Onderwijskiezer: infomomenten en opendeurdagen (CLB-gegevens)
+- schoolwebsites: infomomenten als Onderwijskiezer nog niets vermeldt
 - geo.api.vlaanderen.be: coördinaten van de adressen
 - brouter.de (OpenStreetMap): fietsroutes met wegkenmerken per stuk
 - Overpass API (OpenStreetMap): straatnamen langs de route
@@ -10,12 +12,14 @@ Gebruik:  python build_data.py          (cache in data/cache wordt hergebruikt)
           python build_data.py --fresh  (alles opnieuw downloaden)
 Vereist: pdftotext (zit bij Git for Windows: C:/Program Files/Git/mingw64/bin).
 """
+import datetime
 import html
 import json
 import math
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -26,6 +30,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(ROOT, "data", "cache")
 OUT = os.path.join(ROOT, "web", "data.js")
 FRESH = "--fresh" in sys.argv
+# Sommige onderwijssites sturen een onvolledige certificaatketen mee. Voor het ophalen van de schooldata
+# proberen we dan opnieuw zonder controle; launcher.py zet dit uit voor de live aanvragen van bezoekers.
+ALLOW_INSECURE_SSL = True
 
 # Er is geen vast vertrekadres: de gebruiker geeft zijn adres in op de pagina en de routes worden dan
 # via launcher.py berekend. Voor het filteren van verre vestigingen gebruiken we het centrum van Gent.
@@ -39,6 +46,8 @@ VIA_PUNTEN = [{"naam": "AZ Sint-Lucas", "lat": 51.06260, "lon": 3.72235}]
 API_VERSLAGEN = "https://data-onderwijs.vlaanderen.be/onderwijsaanbod/doorlichtingsverslagenAPI/{}"
 API_INSTELLING = "https://data-onderwijs.vlaanderen.be/onderwijsaanbod/instelling?sn={}"
 PDF_URL = "https://prod.onderwijsinspectie.cloud/ords/f?p=INSP_PUBLIEK:VERSLAGEN::DOWNLOAD:::P1000_DLSEC_BLOB_ID:{}"
+OK_INFO = "https://www.onderwijskiezer.be/v2/secundair/sec_scholen_infomomenten.php?submit=zoeken"
+OK_INFO_PAGINA = "https://www.onderwijskiezer.be/v2/secundair/sec_scholen_infomomenten.php"
 GEO = "https://geo.api.vlaanderen.be/geolocation/v4/Location?q={}&c=1"
 BROUTER = "https://brouter.de/brouter?lonlats={}&profile=trekking&alternativeidx=0&format=geojson"
 OVERPASS = ["https://overpass.private.coffee/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
@@ -49,9 +58,9 @@ OVERPASS = ["https://overpass.private.coffee/api/interpreter", "https://overpass
 LIJSTEN = {
     "stem": {
         "titel": "STEM A-stroom",
-        "uitleg": "Scholen met uitsluitend A-stroom in de eerste graad en een wiskunde-/wetenschapsaanbod, in Gent en omgeving.",
+        "uitleg": "Scholen met een wiskunde-/wetenschapsaanbod in Gent en omgeving. De meeste hebben uitsluitend A-stroom in de eerste graad; EDUGO De Toren en EDUGO Lochristi hebben ook een B-stroom.",
         "aanbod_label": "STEM-aanbod",
-        "fiets_max_km": 12,
+        "fiets_max_km": 20,
         "scholen": [
             dict(id="barbara", naam="Sint-Barbaracollege", nummers=[36962, 126649], campus="Savaanstraat 33, 9000 Gent", net="Katholiek", verslag=27175),
             dict(id="slc", naam="Sint-Lievenscollege (humaniora)", nummers=[127696, 127688], campus="Zilverenberg 1, 9000 Gent", net="Katholiek", verslag=27854),
@@ -66,11 +75,24 @@ LIJSTEN = {
             dict(id="sintpaulus", naam="Sint-Paulusinstituut", nummers=[127531, 127548], campus="Patijntjestraat 45, 9000 Gent", net="Katholiek", verslag=23574),
             dict(id="sfevergem", naam="Sint-Franciscus Evergem", nummers=[36517], campus="Schepenhuisstraat 4, 9940 Evergem", net="Katholiek", verslag=25552),
             dict(id="glorieux", naam="EDUGO campus Glorieux (technisch)", nummers=[110346, 127721], campus="Sint-Jozefstraat 7, 9041 Gent", net="Katholiek", verslag=25696),
-            dict(id="dbsp", naam="Don Bosco Sint-Pieters", nummers=[36954, 128025], campus="Koning Albertlaan 70, 9000 Gent", net="Katholiek", verslag=25359),
+            dict(id="dbsp", naam="Don Bosco Sint-Pieters", nummers=[36954, 128025], campus="Koning Albertlaan 70, 9000 Gent", net="Katholiek", verslag=25359,
+                 info_urls=["https://www.dbsp.gent/infomomenten"]),
             dict(id="ivg", naam="IVG-School", nummers=[37085, 46871], campus="Nederkouter 112, 9000 Gent", net="Katholiek", verslag=21861),
             dict(id="lucerna", naam="Lucerna College Gent", nummers=[122382, 138263], campus="Ganzendries 149, 9000 Gent", net="Vrij (Lucerna)", verslag=30812),
             dict(id="gentbrugge", naam="GO! atheneum Gentbrugge", nummers=[115394], campus="Ooievaarsnest 3, 9050 Gent", net="GO!", verslag=10944),
             dict(id="nieuwenbosch", naam="Humaniora Nieuwen Bosch", nummers=[37028], campus="Lange Violettestraat 65, 9000 Gent", net="Katholiek", verslag=10895),
+            dict(id="jozefieten", naam="College Paters Jozefieten Melle", nummers=[37606], campus="Brusselsesteenweg 459, 9090 Merelbeke-Melle", net="Katholiek", verslag=11203),
+            dict(id="depinte", naam="GO! atheneum Erasmus De Pinte", nummers=[127993], campus="Polderdreef 42, 9840 Nazareth-De Pinte", net="GO!", verslag=27644,
+                 info_urls=["https://www.erasmusdepinte.be/inschrijven"]),
+            dict(id="gertrudis", naam="Sint-Gertrudiscollege Wetteren", nummers=[107599, 118299], campus="Wegvoeringstraat 21, 9230 Wetteren", net="Katholiek", verslag=10727,
+                 info_urls=["https://www.sgw.be/eerste-jaar-inschrijven/"]),
+            dict(id="leiepoort", naam="Leiepoort campus Sint-Hendrik Deinze", nummers=[107615, 112136], campus="Guido Gezellelaan 105, 9800 Deinze", net="Katholiek", verslag=26779),
+            dict(id="toren", naam="EDUGO campus De Toren", nummers=[127704], partner=[127712, 127721],
+                 campus="Sint-Jozefstraat 10, 9041 Gent", net="Katholiek", verslag=24724,
+                 campussen=["Sint-Jozefstraat 10, 9041 Gent", "Simone Duboisstraat 15, 9041 Gent"]),
+            dict(id="lochristi", naam="EDUGO campus Lochristi", nummers=[127704], campus="Dorp-Oost 32, 9080 Lochristi", net="Katholiek", verslag=24724,
+                 campussen=["Dorp-Oost 32, 9080 Lochristi"],
+                 fiche_extra={"telefoon": "09 355 89 46", "e-mail": "info.lochristi@edugo.be", "website": "www.edugo.be"}),
         ],
     },
     "iw": {
@@ -78,17 +100,27 @@ LIJSTEN = {
         "uitleg": "Scholen die 'Technologische wetenschappen' aanbieden (de opvolger van 'Industriële wetenschappen' sinds de modernisering), in Gent en omgeving. "
                   "Ook scholen met een B-stroom staan erbij; de kolom 1ste graad toont dat.",
         "aanbod_label": "IW-aanbod",
-        "fiets_max_km": 18,
+        "fiets_max_km": 22,
         "scholen": [
             dict(id="iw-slcb", naam="Sint-Lievenscollege Business", nummers=[36913], campus="Gildestraat 17, 9000 Gent", net="Katholiek", verslag=26231),
             dict(id="iw-glorieux", naam="EDUGO campus Glorieux Technisch Instituut", nummers=[110346], partner=[127721], campus="Sint-Jozefstraat 7, 9041 Gent", net="Katholiek", verslag=25696),
             dict(id="iw-viso", naam="VISO – Vrij Instituut voor Secundair Onderwijs", nummers=[36939], campus="Industrieweg 230, 9030 Gent", net="Katholiek", verslag=14398),
             dict(id="iw-merelbeke", naam="GO! atheneum Merelbeke", nummers=[37655], campus="Potaardeberg 59, 9820 Merelbeke-Melle", net="GO!", verslag=21120),
             dict(id="iw-dbti", naam="Don Bosco Technisch Instituut Zwijnaarde", nummers=[38083, 126177], campus="Kortrijksesteenweg 1025, 9051 Gent", net="Katholiek", verslag=10614),
-            dict(id="iw-lutgardis", naam="Instituut Sint-Lutgardis Lievegem", nummers=[47209], campus="Dreef 47, 9930 Lievegem", net="Katholiek", verslag=15694),
-            dict(id="iw-scheppers", naam="Scheppersinstituut Wetteren", nummers=[38381], campus="Cooppallaan 128, 9230 Wetteren", net="Katholiek", verslag=9743),
-            dict(id="iw-kompas", naam="GO! atheneum Campus Kompas Wetteren", nummers=[43802], campus="Noordlaan 10, 9230 Wetteren", net="GO!", verslag=28915),
+            dict(id="iw-lutgardis", naam="Instituut Sint-Lutgardis Lievegem", nummers=[47209], campus="Dreef 47, 9930 Lievegem", net="Katholiek", verslag=15694,
+                 info_urls=["https://www.svsl.be/middenschool/", "https://svsl.be/bovenbouw/"]),
+            dict(id="iw-scheppers", naam="Scheppersinstituut Wetteren", nummers=[38381], campus="Cooppallaan 128, 9230 Wetteren", net="Katholiek", verslag=9743,
+                 info_urls=["https://www.scheppers-wetteren.be/?page_id=2997", "https://www.scheppers-wetteren.be/?page_id=7311"]),
+            dict(id="iw-kompas", naam="GO! atheneum Campus Kompas Wetteren", nummers=[43802], campus="Noordlaan 10, 9230 Wetteren", net="GO!", verslag=28915,
+                 info_urls=["https://www.campuskompas.be/secundaironderwijs/"]),
             dict(id="iw-laurens", naam="Sint-Laurens Zelzate", nummers=[105494], campus="Patronagestraat 51, 9060 Zelzate", net="Katholiek", verslag=11140),
+            dict(id="iw-vti", naam="VTI Deinze", nummers=[36202], campus="Leon Declercqstraat 1, 9800 Deinze", net="Katholiek", verslag=29255),
+            dict(id="iw-emmaus", naam="Emmaüs Aalter", nummers=[127977, 127969], campus="Sint-Gerolflaan 20, 9880 Aalter", net="Katholiek", verslag=28337,
+                 info_urls=["https://emmausaaltersecundair.op-weg.be/info-nieuwe-leerling"]),
+            dict(id="iw-tandem", naam="GO! atheneum De Tandem Eeklo", nummers=[47944], campus="Eikelstraat 41, 9900 Eeklo", net="GO!", verslag=14935,
+                 info_urls=["https://campusdetandem.be/inschrijven"]),
+            dict(id="iw-richtpunt", naam="Richtpunt campus Eeklo", nummers=[36467], campus="Roze 131, 9900 Eeklo", net="Provinciaal", verslag=16414,
+                 info_urls=["https://richtpunt.be/eeklo/inschrijven/", "https://www.eeklo.be/aanmelden"]),
         ],
     },
 }
@@ -123,7 +155,12 @@ def fetch(url, cache_name=None, binary=False, tries=3, data=None):
     for attempt in range(tries):
         try:
             req = urllib.request.Request(url, data=data, headers={"User-Agent": "schoolvergelijk/1.0"})
-            raw = urllib.request.urlopen(req, timeout=90).read()
+            try:
+                raw = urllib.request.urlopen(req, timeout=90).read()
+            except Exception as e:
+                if not ALLOW_INSECURE_SSL or ("CERTIFICATE" not in str(e) and not isinstance(e, ssl.SSLError)):
+                    raise
+                raw = urllib.request.urlopen(req, timeout=90, context=ssl._create_unverified_context()).read()
             break
         except Exception:
             if attempt == tries - 1:
@@ -405,6 +442,280 @@ def iw_profiel(items):
     return min(100, score), tags
 
 
+# ------------------------------------------------------------------ infomomenten / opendeurdagen
+OK_SKIP = re.compile(r"\b(cdo|duaal|kunstsecundair)\b", re.I)
+MAAND = {
+    "januari": 1, "februari": 2, "maart": 3, "april": 4, "mei": 5, "juni": 6,
+    "juli": 7, "augustus": 8, "september": 9, "oktober": 10, "november": 11, "december": 12,
+}
+MAAND_RE = "|".join(MAAND)
+BEZOEK_WOORD = re.compile(
+    r"opendeurdagen|opendeurdag|openschooldag|openklasdag|open dag|infomomenten|infomoment|"
+    r"infoavond|infodag|infomiddag|tandemdagen|tandemdag|kennismakingsnamiddag|kennismaking|"
+    r"leerfestival|opendeur|infosessie|infobeurs",
+    re.I,
+)
+SKIP_WOORD = re.compile(r"aanmeld|inschrijvingsdag|volzet|oudercontact|doedagen|doedag|zomervakantie", re.I)
+
+
+def addr_key(adres):
+    a = (adres or "").lower()
+    m = re.search(r"([a-zà-ÿ0-9'’.\- ]+?)\s+(\d+\s*[a-z]?)", a)
+    pc = re.search(r"\b(\d{4})\b", a)
+    if not m:
+        return None
+    street = re.sub(r"[^a-z0-9]", "", m.group(1))
+    nr = re.sub(r"\s+", "", m.group(2))
+    return f"{street}|{nr}|{pc.group(1) if pc else ''}"
+
+
+def html_text(raw):
+    raw = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", raw)
+    raw = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", raw)
+    raw = re.sub(r"(?i)<br\s*/?>", "\n", raw)
+    raw = re.sub(r"(?i)</(p|div|li|h[1-6]|tr)>", "\n", raw)
+    raw = re.sub(r"<[^>]+>", " ", raw)
+    return html.unescape(raw)
+
+
+def start_uur(tijd):
+    m = re.match(r"(\d{1,2})", tijd or "")
+    return int(m.group(1)) if m else None
+
+
+def soort_uit_tijd(tijd, tekst=""):
+    t = f"{tijd} {tekst}".lower()
+    if re.search(r"opendeurdag|openschooldag|openklasdag|open dag|tandemdag|opendeur|ganse dag", t):
+        return "opendeurdag"
+    uur = start_uur(tijd)
+    if (tijd or "").strip().lower() == "avond" or "infoavond" in t or (uur is not None and uur >= 17):
+        return "infoavond"
+    if tijd and ("-" in tijd or "–" in tijd) and uur is not None and uur < 17:
+        return "opendeurdag"
+    return "infomoment"
+
+
+def parse_ok_infomomenten(raw):
+    out = []
+    for p in re.split(r'<span class="vet">', raw)[1:]:
+        naam = html.unescape(p.split("</span>", 1)[0]).strip()
+        hm = re.search(r"</span>,\s*([^<]+?)\s+-\s+", p)
+        adres = html.unescape(hm.group(1)).strip() if hm else ""
+        events = []
+        for em in re.finditer(r'<td width="100">(\d\d)-(\d\d)-(\d{4}):</td>\s*<td>(.*?)</td>', p, re.S):
+            tijd = html.unescape(re.sub(r"<a\b.*", "", em.group(4), flags=re.S))
+            tijd = " ".join(re.sub("<[^>]+>", " ", tijd).split())
+            tijd = re.sub(r"^Infomoment\s*", "", tijd).strip(" ()")
+            events.append({
+                "datum": f"{em.group(3)}-{em.group(2)}-{em.group(1)}",
+                "tijd": tijd,
+                "soort": soort_uit_tijd(tijd),
+                "plaats": adres,
+                "bron": "Onderwijskiezer",
+            })
+        out.append({"naam": naam, "adres": adres, "events": events, "skip": bool(OK_SKIP.search(naam))})
+    return out
+
+
+def load_ok_infomomenten():
+    data = urllib.parse.urlencode({"niv": "so", "prov": "4", "arron": "", "gemeente": ""}).encode()
+    try:
+        raw = fetch(OK_INFO, "ok/infomomenten_ovl.html", data=data)
+    except Exception as e:
+        log("   ! Onderwijskiezer infomomenten niet beschikbaar:", e)
+        return []
+    lijst = parse_ok_infomomenten(raw)
+    log(f"Onderwijskiezer: {len(lijst)} vestigingen, {sum(len(x['events']) for x in lijst)} infomomenten")
+    return lijst
+
+
+def infer_year(day, month, year, vandaag):
+    if year:
+        return year
+    try:
+        d = datetime.date(vandaag.year, month, day)
+    except ValueError:
+        return None
+    if d < vandaag - datetime.timedelta(days=120):
+        return vandaag.year + 1
+    return vandaag.year
+
+
+def vind_datums(text, vandaag):
+    found = []
+    for m in re.finditer(rf"\b(\d{{1,2}})\s+en\s+(\d{{1,2}})\s+({MAAND_RE})(?:\s+(20\d{{2}}))?", text, re.I):
+        month = MAAND[m.group(3).lower()]
+        year = infer_year(int(m.group(1)), month, int(m.group(4)) if m.group(4) else None, vandaag)
+        if not year:
+            continue
+        for day in (int(m.group(1)), int(m.group(2))):
+            try:
+                found.append((datetime.date(year, month, day), m.start(), m.end()))
+            except ValueError:
+                pass
+    expliciet = {(d.day, d.month) for d, _, _ in found}
+    for m in re.finditer(rf"\b(\d{{1,2}})\s+({MAAND_RE})(?:\s+(20\d{{2}}))?", text, re.I):
+        month = MAAND[m.group(2).lower()]
+        day = int(m.group(1))
+        year_raw = int(m.group(3)) if m.group(3) else None
+        if year_raw is None and (day, month) in expliciet:
+            continue
+        year = infer_year(day, month, year_raw, vandaag)
+        if not year:
+            continue
+        try:
+            found.append((datetime.date(year, month, day), m.start(), m.end()))
+        except ValueError:
+            pass
+        if year_raw:
+            expliciet.add((day, month))
+    for m in re.finditer(r"\b(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})\b", text):
+        try:
+            found.append((datetime.date(int(m.group(3)), int(m.group(2)), int(m.group(1))), m.start(), m.end()))
+        except ValueError:
+            pass
+    uniq, seen = [], set()
+    for item in found:
+        if item[0] not in seen:
+            seen.add(item[0])
+            uniq.append(item)
+    return uniq
+
+
+def norm_tijd(t):
+    t = t.lower().replace("tot", "-")
+    t = re.sub(r"(\d{1,2})u(\d{2})", r"\1.\2", t)
+    t = re.sub(r"(\d{1,2})u\b", r"\1.00", t)
+    t = t.replace("uur", "").replace("  ", " ")
+    return " ".join(t.split()) + (" uur" if re.search(r"\d", t) else "")
+
+
+def tijd_uit_context(ctx):
+    m = re.search(
+        r"(\d{1,2}(?:[.:u]\d{2})?\s*(?:uur|u)?\s*(?:[-–]|tot)\s*\d{1,2}(?:[.:u]\d{2})?\s*(?:uur|u)?)",
+        ctx,
+        re.I,
+    )
+    if m and re.search(r"\d", m.group(1)) and not re.search(r"20\d{2}", m.group(1)) and re.search(r"uur|u\b|:|\.", m.group(1), re.I):
+        return norm_tijd(m.group(1))
+    m = re.search(r"\b(\d{1,2}(?:[.:u]\d{2})\s*(?:uur|u)?)", ctx, re.I)
+    if m:
+        return norm_tijd(m.group(1))
+    m = re.search(r"van\s+(\d{1,2})\s+tot\s+(\d{1,2})\s*uur", ctx, re.I)
+    if m:
+        return f"{m.group(1)}.00 uur - {m.group(2)}.00 uur"
+    return ""
+
+
+def dichtstbij(regex, ctx, pos):
+    best = 999
+    for m in regex.finditer(ctx):
+        best = min(best, min(abs(m.start() - pos), abs(m.end() - pos)))
+    return best
+
+
+def parse_bezoek_tekst(text, plaats, bron, vandaag):
+    text = " ".join(text.split())
+    events = []
+    for d, start, end in vind_datums(text, vandaag):
+        a, b = max(0, start - 100), min(len(text), end + 100)
+        ctx = text[a:b]
+        pos = start - a
+        bezoek_d, bezoek_m = dichtstbij(BEZOEK_WOORD, ctx, pos), None
+        if bezoek_d > 130 and not re.search(r"op afspraak bezoeken", ctx, re.I):
+            continue
+        if dichtstbij(SKIP_WOORD, ctx, pos) < bezoek_d:
+            continue
+        local = text[max(0, start - 40) : min(len(text), end + 50)]
+        if re.search(r"vanaf.{0,20}inschrijven|tot en met", local, re.I):
+            continue
+        if re.search(r"aanmeld", local, re.I) and not BEZOEK_WOORD.search(local):
+            continue
+        tijd = tijd_uit_context(local) or tijd_uit_context(ctx)
+        na_datum = text[start : min(len(text), end + 36)]
+        if re.search(r"\bdigitaal\b", na_datum, re.I):
+            tijd = "digitaal"
+        elif re.search(r"op afspraak", local, re.I):
+            tijd = "op afspraak"
+        kw = None
+        na = text[end : min(len(text), end + 28)]
+        m_na = BEZOEK_WOORD.search(na)
+        if m_na:
+            kw = m_na.group(0)
+        else:
+            best = 999
+            for m in BEZOEK_WOORD.finditer(ctx):
+                dist = min(abs(m.start() - pos), abs(m.end() - pos))
+                if dist < best:
+                    best, kw = dist, m.group(0)
+        events.append({
+            "datum": d.isoformat(),
+            "tijd": tijd,
+            "soort": soort_uit_tijd(tijd, kw or local),
+            "plaats": plaats,
+            "bron": bron,
+        })
+    return events
+
+
+def scrape_school_infomomenten(school, meta, vandaag):
+    urls = list(meta.get("info_urls") or [])
+    if not urls:
+        web = ((school.get("fiche") or {}).get("website") or "").strip()
+        if web:
+            urls.append(web if web.startswith("http") else "https://" + web)
+    gezien, events = set(), []
+    for url in urls:
+        if url in gezien:
+            continue
+        gezien.add(url)
+        try:
+            raw = fetch(url, f"ok/web_{slug(url)}.html")
+        except Exception as e:
+            log(f"   . infomomenten {url}: {e}")
+            continue
+        text = html_text(raw)
+        if "eeklo.be/aanmelden" in url:
+            m = re.search(r"Richtpunt Campus Eeklo:.{0,180}", text, re.I | re.S)
+            text = m.group(0) if m else ""
+        events += parse_bezoek_tekst(text, school["adres"], url, vandaag)
+    return events
+
+
+def unieke_momenten(events):
+    per = {}
+    for e in events:
+        key = (e["datum"], e.get("plaats") or "")
+        old = per.get(key)
+        if not old or (e.get("tijd") and not old.get("tijd")) or (e["soort"] == "opendeurdag" and old["soort"] != "opendeurdag"):
+            per[key] = e
+        elif old and e.get("bron") == "Onderwijskiezer":
+            per[key] = e
+    return [per[k] for k in sorted(per, key=lambda x: (x[0], x[1]))]
+
+
+def koppel_infomomenten(school, meta, ok_lijst, vandaag):
+    keys = {addr_key(c["adres"]) for c in school.get("campussen") or []}
+    keys.add(addr_key(school["adres"]))
+    keys.discard(None)
+    momenten = []
+    for ok in ok_lijst:
+        if ok["skip"]:
+            continue
+        if addr_key(ok["adres"]) in keys:
+            momenten += ok["events"]
+    if not any(m["datum"] >= vandaag.isoformat() for m in momenten):
+        extra = scrape_school_infomomenten(school, meta, vandaag)
+        if extra:
+            log(f"   infomomenten via schoolwebsite: {len(extra)}")
+        momenten += extra
+    vanaf = (vandaag - datetime.timedelta(days=150)).isoformat()
+    school["infomomenten"] = [m for m in unieke_momenten(momenten) if m["datum"] >= vanaf]
+    school["infomomenten_url"] = OK_INFO_PAGINA
+    n_up = sum(1 for m in school["infomomenten"] if m["datum"] >= vandaag.isoformat())
+    log(f"   infomomenten {len(school['infomomenten'])} ({n_up} komend)")
+
+
 # ------------------------------------------------------------------ fietsroutes
 CATS = ["afgescheiden", "rustig", "gemengd", "slecht"]
 PENALTY = {"afgescheiden": 0.0, "rustig": 0.3, "gemengd": 1.0, "slecht": 2.0}  # gevoelsafstand = m × (1 + penalty)
@@ -606,7 +917,7 @@ def build_route(start, dest, key, with_names):
 
 
 # ------------------------------------------------------------------ main
-MAX_CAMPUS_M = 20000
+MAX_CAMPUS_M = 25000
 
 
 def build_school(s, lijst):
@@ -624,6 +935,7 @@ def build_school(s, lijst):
         f, v = parse_instelling(n)
         if i == 0:
             fiche = f
+            fiche.update(s.get("fiche_extra") or {})
         for vv in v:
             vv["partner"] = n in s.get("partner", [])
         vestigingen += v
@@ -646,6 +958,9 @@ def build_school(s, lijst):
         else:
             log(f"   (vestiging {v['adres']} te ver, overgeslagen)")
     vestigingen = dichtbij
+    if s.get("campussen"):
+        allow = {a.lower() for a in s["campussen"]}
+        vestigingen = [v for v in vestigingen if v["adres"].lower() in allow]
     per_adres = {v["adres"]: v for v in vestigingen}
     items = sorted({r["richting"] for v in vestigingen if not v.get("partner") for g in v["groepen"] for r in g["rijen"]})
     items_all = sorted({r["richting"] for v in vestigingen for g in v["groepen"] for r in g["rijen"]})
@@ -680,11 +995,18 @@ def build_school(s, lijst):
 
 
 def main():
+    vandaag = datetime.date.today()
+    ok_info = load_ok_infomomenten()
     out = {"gegenereerd": time.strftime("%Y-%m-%d"),
-           "fiets_kmu": FIETS_KMU, "penalty": PENALTY, "kas_penalty": KAS_PENALTY, "via_punten": VIA_PUNTEN, "lijsten": {}}
+           "fiets_kmu": FIETS_KMU, "penalty": PENALTY, "kas_penalty": KAS_PENALTY, "via_punten": VIA_PUNTEN,
+           "infomomenten_bron": OK_INFO_PAGINA, "lijsten": {}}
     for key, L in LIJSTEN.items():
         log(f"=== {L['titel']}")
-        scholen = [build_school(s, key) for s in L["scholen"]]
+        scholen = []
+        for s in L["scholen"]:
+            built = build_school(s, key)
+            koppel_infomomenten(built, s, ok_info, vandaag)
+            scholen.append(built)
         out["lijsten"][key] = {k: L[k] for k in ("titel", "uitleg", "aanbod_label", "fiets_max_km")} | {"scholen": scholen}
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:

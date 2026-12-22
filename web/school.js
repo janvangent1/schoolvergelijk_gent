@@ -8,7 +8,8 @@
   const s = LJ.scholen.find((x) => x.id === SV.params.get("id")) || LJ.scholen[0];
   const relevant = new Set(s.aanbod_richtingen.map((x) => x.replace(" (2e graad)", "")));
   document.title = s.naam + " – Woar stéék ek mijne klêne op schol";
-  const state = { ci: 0, route: null, loading: false };
+  const DELEN = ["bezoek", "route", "doorlichting", "aanbod"];
+  const state = { ci: 0, route: null, loading: false, deel: DELEN.includes(SV.params.get("deel")) ? SV.params.get("deel") : "bezoek" };
   let map, mapLayers;
 
   // ---------- gemiddelden over de lijst (ter vergelijking)
@@ -24,6 +25,22 @@
   ];
 
   // ---------- render
+  function scoresHtml() {
+    const e = s.est ? "≈ " : "";
+    return `
+          <div><b>#${s.rank} · ${fmt(s.total)}</b><span>rang · totaalscore</span></div>
+          ${COMP.map((c) => `<div><b><i class="sw" style="background:var(${c.color})"></i>${c.key === "fiets" ? e : ""}${fmt({ insp: s.sInsp, aanbod: s.sAanbod, fiets: s.sFiets }[c.key])}</b><span>${esc(c.label)}</span></div>`).join("")}
+          <div><b>${s.km != null ? e + fmt(s.km, 1) + " km" : "…"}</b><span>fietsroute (±${s.minuten ?? "?"} min)${s.est ? ", geschat" : ""}</span></div>
+          <div><b>${e}${fmt(s.gevoel, 1)} km</b><span>gevoelsafstand</span></div>`;
+  }
+  /** Na de achtergrondberekening: enkel rang en scores bijwerken, de rest van de fiche laten staan. */
+  function updateScores() {
+    const el = document.getElementById("ficheScores");
+    if (!el) return false;
+    SV.score(LJ.scholen, SV.weights());
+    el.innerHTML = scoresHtml();
+    return true;
+  }
   function render() {
     const w = SV.weights();
     SV.score(LJ.scholen, w);
@@ -35,7 +52,7 @@
       <div class="crumbs"><a href="index.html?lijst=${SV.lijstKey}&sel=${encodeURIComponent(s.id)}">← terug naar ${esc(LJ.titel)}</a></div>
       <section class="card">
         <div class="card-head"><h1 class="fiche-title">${esc(s.naam)}</h1>${advBadge(v.advies)}</div>
-        <div class="muted">${esc(s.adres)} · ${esc(s.net)}${SV.lijstKey === "iw" ? " · 1ste graad: " + esc(s.eerste_graad) : ""}</div>
+        <div class="muted">${esc(s.adres)} · ${esc(s.net)} · ${esc(SV.graadLabel(s))}</div>
         <div class="contact">
           ${f.telefoon ? `<span>☎ ${esc(f.telefoon)}</span>` : ""}
           ${web ? `<a href="${esc(web)}" target="_blank" rel="noopener">🌐 ${esc(f.website)}</a>` : ""}
@@ -49,36 +66,89 @@
           ${f.leersteuncentrum ? `<div><span>Leersteuncentrum</span>${esc(f.leersteuncentrum)}</div>` : ""}
           <div><span>Instellingsnummer(s)</span>${s.nummers.join(", ")}</div>
         </div>
-        <div class="kv kv6">
-          <div><b>#${s.rank} · ${fmt(s.total)}</b><span>rang · totaalscore</span></div>
-          ${COMP.map((c) => `<div><b><i class="sw" style="background:var(${c.color})"></i>${fmt({ insp: s.sInsp, aanbod: s.sAanbod, fiets: s.sFiets }[c.key])}</b><span>${esc(c.label)}</span></div>`).join("")}
-          <div><b>${s.r ? fmt(s.r.km, 1) + " km" : "…"}</b><span>fietsroute (±${s.r ? s.r.minuten : "?"} min)</span></div>
-          <div><b>${fmt(s.gevoel, 1)} km</b><span>gevoelsafstand</span></div>
-        </div>
+        <div class="kv kv6" id="ficheScores">${scoresHtml()}</div>
         <div class="muted small">Scores met de gewichten van de overzichtspagina, vanaf <b>${esc(SV.origin().label)}</b>.</div>
-        <nav class="jump"><a href="#route">Fietsroute</a><a href="#doorlichting">Doorlichting</a><a href="#aanbod">Studieaanbod &amp; campussen</a></nav>
+        <div class="short-actions">
+          <button type="button" class="ghost" id="shortBtn">${SV.inShortlist(s.id) ? "Van shortlist halen" : "Op shortlist zetten"}</button>
+          <span class="muted small" id="shortHint">${SV.shortlist().length} van ${SV.SHORTLIST_MAX} scholen op de shortlist</span>
+        </div>
+        <nav class="viewtabs" id="ficheTabs" aria-label="Onderdelen van de fiche">
+          <button type="button" class="viewtab" data-deel="bezoek">Bezoeken</button>
+          <button type="button" class="viewtab" data-deel="route">Fietsroute</button>
+          <button type="button" class="viewtab" data-deel="doorlichting">Doorlichting</button>
+          <button type="button" class="viewtab" data-deel="aanbod">Aanbod</button>
+        </nav>
       </section>
 
-      <section class="card" id="route">
+      <section class="card viewpanel" id="bezoek" data-deel="bezoek">
+        <div class="card-head"><h2>Infomomenten en opendeurdagen</h2>
+          <a href="${esc(s.infomomenten_url || "https://www.onderwijskiezer.be/v2/secundair/sec_scholen_infomomenten.php")}" target="_blank" rel="noopener">Onderwijskiezer</a>
+        </div>
+        ${renderBezoek()}
+      </section>
+
+      <section class="card viewpanel" id="route" data-deel="route">
         <div class="card-head"><h2>Fietsroute</h2>
           <div class="campus-pick">${s.campussen.length > 1 ? `Naar campus: <select id="campusSel">${s.campussen.map((c, i) => `<option value="${i}"${i === state.ci ? " selected" : ""}>${esc(c.adres)}${c.hoofd ? " (hoofdcampus)" : ""}${c.partner ? " (partnerschool)" : ""}</option>`).join("")}</select>` : esc(s.campussen[0].adres)}</div>
         </div>
         <div id="routeBody"></div>
       </section>
 
-      <section class="card" id="doorlichting">
+      <section class="card viewpanel" id="doorlichting" data-deel="doorlichting">
         <div class="card-head"><h2>Doorlichting door de onderwijsinspectie</h2>${advBadge(v.advies)}</div>
         ${renderDoorlichting()}
       </section>
 
-      <section class="card" id="aanbod">
+      <section class="card viewpanel" id="aanbod" data-deel="aanbod">
         <div class="card-head"><h2>Studieaanbod &amp; campussen</h2><span class="muted small">gemarkeerd = relevant voor ${esc(LJ.aanbod_label)}</span></div>
         ${renderAanbod()}
       </section>`;
     const cs = document.getElementById("campusSel");
     if (cs) cs.onchange = () => { state.ci = +cs.value; loadRoute(); };
+    const sb = document.getElementById("shortBtn");
+    if (sb) sb.onclick = () => {
+      const res = SV.toggleShortlist(s.id);
+      if (!res.ok) { alert(res.fout); return; }
+      sb.textContent = SV.inShortlist(s.id) ? "Van shortlist halen" : "Op shortlist zetten";
+      document.getElementById("shortHint").textContent = `${SV.shortlist().length} van ${SV.SHORTLIST_MAX} scholen op de shortlist`;
+    };
     el.querySelectorAll(".dot-row").forEach((row) => bindTip(row, () => row.dataset.tip));
+    document.getElementById("ficheTabs").onclick = (e) => {
+      const btn = e.target.closest(".viewtab");
+      if (btn) showDeel(btn.dataset.deel);
+    };
+    showDeel(state.deel);
     renderRoute();
+  }
+
+  function showDeel(deel) {
+    if (!DELEN.includes(deel)) deel = "bezoek";
+    state.deel = deel;
+    document.querySelectorAll("#ficheTabs .viewtab").forEach((b) => b.classList.toggle("on", b.dataset.deel === deel));
+    document.querySelectorAll("#fiche .viewpanel").forEach((p) => { p.hidden = p.dataset.deel !== deel; });
+    const url = new URL(location.href);
+    if (deel === "bezoek") url.searchParams.delete("deel");
+    else url.searchParams.set("deel", deel);
+    history.replaceState(null, "", url);
+    if (deel === "route") {
+      renderRoute();
+      if (map) map.invalidateSize();
+    }
+  }
+
+  function renderBezoek() {
+    const alle = SV.momenten(s);
+    const web = (s.fiche && s.fiche.website) ? (s.fiche.website.startsWith("http") ? s.fiche.website : "https://" + s.fiche.website) : null;
+    if (!alle.length) {
+      return `<p class="muted">Nog geen infomomenten of opendeurdagen bekend op Onderwijskiezer of de schoolwebsite.${web ? ` Kijk op <a href="${esc(web)}" target="_blank" rel="noopener">${esc(s.fiche.website)}</a>.` : ""}</p>`;
+    }
+    const vandaag = SV.isoToday();
+    return `<p class="muted small">Check de schoolwebsite: data kunnen wijzigen. Voorbije momenten staan lichter.</p>
+      <div class="momentlijst">${alle.map((m) => {
+        const bron = SV.bronLabel(m.bron);
+        const bronLink = m.bron && m.bron !== "Onderwijskiezer" ? `<a href="${esc(m.bron)}" target="_blank" rel="noopener">${esc(bron)}</a>` : esc(bron);
+        return `<div class="moment${m.datum < vandaag ? " voorbij" : ""}"><span>${esc(SV.fmtDag(m.datum))}${m.tijd ? " · " + esc(m.tijd) : ""}</span><span>${esc(SV.INFO_SOORT[m.soort] || m.soort)}</span><span class="muted">${m.plaats ? esc(m.plaats) + " · " : ""}${bronLink}</span></div>`;
+      }).join("")}</div>`;
   }
 
   // ---------- doorlichting
@@ -251,7 +321,7 @@
   function drawRouteMap(r, c, o) {
     if (map) { map.remove(); map = null; }
     map = L.map("rmap", { scrollWheelZoom: false });
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · BRouter' }).addTo(map);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · BRouter' }).addTo(map);
     r.lijnen.forEach((l) => {
       L.polyline(l.pts, { color: "#ffffff", weight: 9, opacity: 0.9, interactive: false }).addTo(map);
       const cat = RCATS.find((k) => k.key === l.cat);
@@ -302,18 +372,19 @@
   }
 
   // ---------- init
-  function onOrigin() {
-    SV.renderHeader(SV.lijstKey, onOrigin);
-    if (!SV.updateGate()) return; // nog geen adres of routes nog niet klaar
+  function onOrigin(kind) {
+    if (kind === "routes" && updateScores()) return;
+    if (kind !== "routes") SV.renderHeader(SV.lijstKey, onOrigin);
+    if (!SV.updateGate()) return; // nog geen adres
     render();
     loadRoute();
   }
   document.addEventListener("click", (e) => {
     const a = e.target.closest("a.to-route");
-    if (a) { state.ci = +a.dataset.ci; loadRoute(); }
+    if (a) { state.ci = +a.dataset.ci; showDeel("route"); loadRoute(); }
   });
-  document.getElementById("foot").textContent = `Data opgehaald op ${D.gegenereerd} · bronnen: Onderwijsaanbod Vlaanderen, onderwijsinspectie, BRouter / © OpenStreetMap-bijdragers`;
+  document.getElementById("foot").textContent = `Data opgehaald op ${D.gegenereerd} · bronnen: Onderwijsaanbod Vlaanderen, onderwijsinspectie, Onderwijskiezer, BRouter / © OpenStreetMap-bijdragers`;
   SV.renderHeader(SV.lijstKey, onOrigin);
-  SV.updateGate();
+  if (SV.updateGate()) { render(); loadRoute(); }
   SV.ensureRoutes(onOrigin);
 })();
