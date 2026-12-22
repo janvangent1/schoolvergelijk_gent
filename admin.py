@@ -607,7 +607,7 @@ def delta(now: float, before: float | None, words: str, more_is_better: bool = T
 
 def page(title: str, body: str, script: bool = False) -> str:
     return f"""<!doctype html><html lang="nl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex"><title>{html.escape(title)}</title><style>{STYLE}</style></head><body>{body}
+<meta name="robots" content="noindex"><link rel="icon" href="/favicon.ico" sizes="48x48"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><title>{html.escape(title)}</title><style>{STYLE}</style></head><body>{body}
 {'<div id="tip" hidden></div><script>' + SCRIPT + '</script>' if script else ''}</body></html>"""
 
 

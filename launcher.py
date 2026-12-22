@@ -172,6 +172,10 @@ def free_port(start):
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    # niet elke Python (of /etc/mime.types op de Pi) kent deze types; het icoontje en het manifest hebben ze nodig
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
+                      ".svg": "image/svg+xml", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json"}
+
     def log_message(self, fmt, *args):  # geen log per request: adressen horen niet in journald
         pass
 
