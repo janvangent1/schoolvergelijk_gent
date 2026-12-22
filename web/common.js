@@ -94,6 +94,31 @@
   SV.fmt = (x, d = 0) => (x == null || Number.isNaN(x) ? "–" : x.toLocaleString("nl-BE", { minimumFractionDigits: d, maximumFractionDigits: d }));
   SV.esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   SV.advBadge = (a) => (a ? `<span class="badge ${a}" title="Doorlichting: ${SV.ADV[a]}"><span class="dot"></span>${SV.ADV_ICON[a]}<span class="bt"> ${SV.ADV[a]}</span></span>` : "");
+  // korte naam voor labels: zonder het algemene voorvoegsel ("Stedelijke Basisschool - ", "Vrije Basisschool ", ...),
+  // zodat het herkenbare deel overblijft ("Mariavreugde", "De Wijze Eik Casierlaan")
+  SV.kortNaam = (naam) => {
+    const n = String(naam || "")
+      .replace(/^(Stedelijke|Vrije|Gemeentelijke)\s+(Basisschool|Lagere School)\s*-?\s*/i, "")
+      .replace(/^GO!\s+Basisschool\s+/i, "")
+      .replace(/\s+[–-]\s+vestiging\s+/i, " · ")
+      .replace("GO! atheneum + middenschool", "GO!").replace("Technisch Instituut", "TI").replace(/\bcampus\s+/i, "")
+      .trim()
+      // een lange ondertitel ("Kindcentrum Drakena - Een zorgzame speelleeromgeving") weglaten
+      .replace(/^(.{6,}?) - .{12,}$/, (x, a) => (x.length > 34 ? a : x));
+    return n.length < 3 || /^\d+$/.test(n) ? naam : n;
+  };
+  // korte omschrijving van een verslag voor tabellen: soort doorlichting en maand van het bezoek
+  SV.verslagSoort = (type) => {
+    const t = String(type || "").toLowerCase(), d = t.match(/(\d)-daagse/);
+    return /op maat/.test(t) ? "doorlichting op maat" : d ? `${d[1]}-daagse doorlichting` : /brede/.test(t) ? "brede doorlichting"
+      : /inspectie 2\.0/.test(t) ? "doorlichting (inspectie 2.0)" : /ronde 3/.test(t) ? "doorlichting ronde 3"
+      : /erkenning/.test(t) ? "erkenningsdoorlichting" : String(type || "").replace(/\s*\([^)]*\)\s*$/, "");
+  };
+  SV.MAANDEN = ["jan.", "feb.", "mrt.", "apr.", "mei", "jun.", "jul.", "aug.", "sep.", "okt.", "nov.", "dec."];
+  SV.verslagMaand = (v) => {
+    const m = String(v.datum || "").match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
+    return m ? `${SV.MAANDEN[+m[2] - 1]} ${m[3]}` : v.schooljaar || "?";
+  };
   SV.schoolUrl = (id) => `school.html?lijst=${SV.lijstKey}&id=${encodeURIComponent(id)}`;
   SV.INFO_SOORT = { opendeurdag: "Opendeurdag", infoavond: "Infoavond", infomoment: "Infomoment" };
   SV.isoToday = () => {

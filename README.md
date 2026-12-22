@@ -38,7 +38,7 @@ De **andere interesses** worden automatisch opgebouwd. `build_data.py` haalt het
 - de **onderwijsmethode** (Freinet, Steiner, Dalton, Montessori, Jenaplan, leefschool, ervaringsgericht, …; `csv.ashx?om=01` tot `10`);
 - of er een **kleuterschool** is op dezelfde vestiging (`csv.ashx?hs=111`).
 
-De ranking weegt inspectie en de weg naar school; filters voor net, methode, kleuterschool en afstand (1, 2, 3 of 5 km). De reistijd is te voet (4,5 km/u). Aanmelden gaat in Gent centraal via [Kies een school regio Gent](https://www.kieseenschoolregiogent.be/); de site verwijst ernaar.
+De ranking weegt inspectie en de weg naar school; filters voor net, methode, kleuterschool en afstand: standaard de 20 dichtstbijzijnde scholen (ook 10 of 30), of binnen 1, 2, 3 of 5 km. De reistijd is te voet (4,5 km/u). Aanmelden gaat in Gent centraal via [Kies een school regio Gent](https://www.kieseenschoolregiogent.be/); de site verwijst ernaar.
 
 ## Wat je te zien krijgt
 

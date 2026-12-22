@@ -1633,16 +1633,18 @@ def verslagen_voor(naam, meta, niveau, hoofdadres, andere_adressen=(), lijst_id=
                     log(f"   . advies {a['advies']} uit verslag {m['id']}")
                     break
     opv = opvolging(meta, niveau, rep)
-    if opv and opv["advies"] != rep.get("advies"):
+    # een latere opvolging altijd bewaren (de fiche en de bronkolom vermelden ze); haar advies geldt
+    if opv:
         rep["opvolging"] = opv
         rep["advies_doorlichting"] = rep.get("advies")
         rep["advies"] = opv["advies"]
-        log(f"   . advies na opvolging {opv['schooljaar']}: {opv['advies']} (was {rep['advies_doorlichting']})")
+        if opv["advies"] != rep["advies_doorlichting"]:
+            log(f"   . advies na opvolging {opv['schooljaar']}: {opv['advies']} (was {rep['advies_doorlichting']})")
     extra = []
     for x in extra_ids:
         r = load_report(x, meta)
         o = opvolging(meta, niveau, r)
-        if o and o["advies"] != r.get("advies"):
+        if o:
             r["opvolging"], r["advies_doorlichting"], r["advies"] = o, r.get("advies"), o["advies"]
         extra.append(r)
     if extra:
@@ -1880,6 +1882,11 @@ def licht(s):
         "ratings": [{"sectie": r["sectie"], "criterium": r["criterium"], "score": r["score"]} for x in alle for r in x.get("ratings") or []],
         "aantal_verslagen": len(alle),
         "telling": aanbeveling_telling(v.get("aanbevelingen"))}
+    # voor de bronvermelding in de vergelijkingstabel: een latere opvolging en de bijkomende verslagen
+    if v.get("opvolging"):
+        out["verslag"]["opvolging"] = {k: v["opvolging"].get(k) for k in ("schooljaar", "advies", "url")}
+    if s.get("extra_verslagen"):
+        out["verslag"]["extra"] = [{k: x.get(k) for k in ("datum", "schooljaar", "type", "url")} for x in s["extra_verslagen"]]
     out["campussen"] = [{k: c[k] for k in ("adres", "lat", "lon", "hoofd", "partner")} for c in s["campussen"]]
     out["website"] = (s.get("fiche") or {}).get("website")
     return out
@@ -1906,7 +1913,8 @@ BAO_LIJST = {
     "uitleg": "Alle lagere scholen in de stad Gent (officieel register van Onderwijsaanbod). De ranking weegt de doorlichting "
               "en de afstand en veiligheid van de weg naar school; filter op net, onderwijsmethode en kleuterschool.",
     "aanbod_label": None, "aanbod_uitleg": None,
-    "fiets_max_km": 5, "fiets_ok_km": 0.8, "km_opties": [1, 2, 3, 5], "km_standaard": 3,
+    # standaard de 20 dichtstbijzijnde scholen: een vaste straal geeft aan de rand van de stad te weinig scholen
+    "fiets_max_km": 5, "fiets_ok_km": 0.8, "km_opties": [1, 2, 3, 5], "dichtst_opties": [10, 20, 30], "km_standaard": "n20",
     # 86 scholen: enkel voor de dichtstbijzijnde wordt een echte route berekend, de rest blijft een schatting
     "route_max": 30,
 }

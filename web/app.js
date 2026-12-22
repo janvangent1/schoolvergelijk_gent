@@ -14,9 +14,13 @@
   document.getElementById("lijstUitleg").onclick = (e) => e.currentTarget.classList.toggle("open");
   // afstandsfilter per lijst (lagere school: wandelafstanden)
   const kmSel = document.getElementById("f_km");
-  kmSel.innerHTML = `<option value="99">alle</option>` + (LJ.km_opties || [5, 6, 8, 12, 16, 20]).map((k) => `<option value="${k}">≤ ${k} km</option>`).join("");
+  // "nN" = de N dichtstbijzijnde scholen (na de andere filters), een getal = maximale afstand in km
+  kmSel.innerHTML = `<option value="99">alle</option>`
+    + (LJ.dichtst_opties || []).map((n) => `<option value="n${n}">${n} dichtstbij</option>`).join("")
+    + (LJ.km_opties || [5, 6, 8, 12, 16, 20]).map((k) => `<option value="${k}">≤ ${k} km</option>`).join("");
   kmSel.value = String(LJ.km_standaard ?? 99);
-  document.getElementById("f_km_lbl").firstChild.textContent = BAO ? "Max. afstand " : "Max. fietsafstand ";
+  if (!kmSel.value) kmSel.value = "99";
+  document.getElementById("f_km_lbl").firstChild.textContent = BAO ? "Afstand " : "Max. fietsafstand ";
   if (BAO) document.getElementById("qLbl").textContent = "Kwaliteit van de route telt";
   // filters voor de lagere school: net, onderwijsmethode, kleuterschool
   const opts = (vals) => [...new Set(vals.filter(Boolean))].sort((a, b) => a.localeCompare(b, "nl"));
@@ -68,7 +72,9 @@
   }
   function scored() {
     const w = readWeights();
-    const maxKm = +document.getElementById("f_km").value;
+    const kmVal = document.getElementById("f_km").value;
+    const dichtst = kmVal.startsWith("n") ? +kmVal.slice(1) : 0;
+    const maxKm = dichtst ? 99 : +kmVal;
     const showTech = document.getElementById("f_tech").checked;
     const onlyA = document.getElementById("f_a").checked;
     const showOld = document.getElementById("f_old").checked;
@@ -81,6 +87,11 @@
       && (!onlyA || s.eerste_graad !== "A+B") && (!onlyG1 || s.eerste_graad !== "geen")
       && (!net || s.net === net) && (!kleuter || s.kleuter === "ja")
       && (!meth || (meth === "*" ? !!s.methode : meth === "-" ? !s.methode : s.methode === meth)));
+    if (dichtst && list.length > dichtst) {
+      const km = (x) => (x.s.km == null ? Infinity : x.s.km);
+      const binnen = new Set([...list].sort((a, b) => km(a) - km(b)).slice(0, dichtst));
+      for (let i = list.length - 1; i >= 0; i--) if (!binnen.has(list[i])) list.splice(i, 1);
+    }
     list.forEach((x, i) => { x.s.rank = i + 1; });
     LJ.scholen.forEach((s) => { if (!list.find((x) => x.s === s)) s.rank = null; });
     return list;
@@ -367,10 +378,25 @@
 
   // ---------- matrix
   const STEMCOL = SV.stemLike;
+  // waar de scores van een school vandaan komen: soort doorlichting, maand (link naar de PDF), en wat erbij komt
+  const NU_JAAR = new Date().getFullYear();
+  function bronCel(s) {
+    const v = s.verslag;
+    if (!v.id) return `<td class="vs"><span class="muted">geen verslag</span></td>`;
+    const jaar = +(String(v.datum || "").slice(-4) || String(v.schooljaar || "").slice(0, 4));
+    const oud = jaar && NU_JAAR - jaar >= 6;
+    const extra = [];
+    if (v.opvolging) extra.push(`opvolging ${esc(v.opvolging.schooljaar || "")}`);
+    (v.extra || []).forEach((e) => extra.push(`+ <a href="${e.url}" target="_blank" rel="noopener">${esc(SV.verslagMaand(e))}</a>`));
+    if (!s.hasRatings) extra.push(s.fromAanb ? "score uit de aanbevelingen" : "geen schaal: neutrale score");
+    const tip = `${esc(v.type || "")}${v.datum ? ", bezoek " + esc(v.datum) : ""}${oud ? ` – ${NU_JAAR - jaar} jaar oud` : ""}`;
+    return `<td class="vs${oud ? " oud" : ""}" title="${tip}"><a href="${v.url}" target="_blank" rel="noopener">${esc(SV.verslagMaand(v))}</a>`
+      + ` <span class="muted">${esc(SV.verslagSoort(v.type))}</span>${extra.length ? `<br><span class="muted">${extra.join(" · ")}</span>` : ""}</td>`;
+  }
   function renderMatrix(list) {
     const t = document.getElementById("matrix");
-    let h = `<thead><tr><th></th><th class="grp" colspan="6">Kwaliteitsontwikkeling</th><th class="gap"></th><th class="grp">Begel.</th><th class="gap"></th><th class="grp" colspan="5">Onderwijsleerpraktijk (gem.)</th>${STEMCOL ? `<th class="gap"></th><th class="grp">STEM</th>` : ""}</tr>
-      <tr><th>School</th>${SV.KO_SHORT.map((x) => `<th class="v">${x}</th>`).join("")}<th class="gap"></th><th class="v">Begeleidingsprincipes</th><th class="gap"></th>${SV.OLP_SHORT.map((x) => `<th class="v">${x}</th>`).join("")}${STEMCOL ? `<th class="gap"></th><th class="v">STEM/techniek</th>` : ""}</tr></thead><tbody>`;
+    let h = `<thead><tr><th></th><th class="vs-h"></th><th class="grp" colspan="6">Kwaliteitsontwikkeling</th><th class="gap"></th><th class="grp">Begel.</th><th class="gap"></th><th class="grp" colspan="5">Onderwijsleerpraktijk (gem.)</th>${STEMCOL ? `<th class="gap"></th><th class="grp">STEM</th>` : ""}</tr>
+      <tr><th>School</th><th class="vs-h">Verslag</th>${SV.KO_SHORT.map((x) => `<th class="v">${x}</th>`).join("")}<th class="gap"></th><th class="v">Begeleidingsprincipes</th><th class="gap"></th>${SV.OLP_SHORT.map((x) => `<th class="v">${x}</th>`).join("")}${STEMCOL ? `<th class="gap"></th><th class="v">STEM/techniek</th>` : ""}</tr></thead><tbody>`;
     list.map((x) => x.s).forEach((s) => {
       const R = s.verslag.ratings || [];
       const cell = (vals, label) => {
@@ -383,8 +409,7 @@
       const beg = cell(R.filter((x) => x.sectie === "Begeleidingsprincipes").map((x) => x.score), "Begeleidingsprincipes");
       const olp = SV.OLP.map((k, i) => cell(R.filter((x) => !SV.NON_OLP.test(x.sectie) && x.criterium === k).map((x) => x.score), SV.OLP_SHORT[i]));
       const stem = cell(R.filter((x) => !SV.NON_OLP.test(x.sectie) && SV.STEM_SECT.test(x.sectie)).map((x) => x.score), "STEM/techniek (" + (s.stemSections.join("; ") || "geen onderzocht") + ")");
-      const note = s.hasRatings ? "" : ` <span class="muted">(${!s.verslag.id ? "geen verslag" : s.fromAanb ? `verslag ${esc(s.jaar)}, score uit de aanbevelingen` : `verslag ${esc(s.jaar)}, geen schaal`})</span>`;
-      h += `<tr class="${s.id === state.sel ? "sel" : ""}" data-id="${s.id}"><td class="nm">${s.rank}. <a href="${SV.schoolUrl(s.id)}">${esc(s.naam)}</a>${note}</td>${ko.join("")}<td class="gap"></td>${beg}<td class="gap"></td>${olp.join("")}${STEMCOL ? `<td class="gap"></td>${stem}` : ""}</tr>`;
+      h += `<tr class="${s.id === state.sel ? "sel" : ""}" data-id="${s.id}"><td class="nm">${s.rank}. <a href="${SV.schoolUrl(s.id)}">${esc(s.naam)}</a></td>${bronCel(s)}${ko.join("")}<td class="gap"></td>${beg}<td class="gap"></td>${olp.join("")}${STEMCOL ? `<td class="gap"></td>${stem}` : ""}</tr>`;
     });
     t.innerHTML = h + "</tbody>";
     t.querySelectorAll("td[data-tip]").forEach((td) => {
@@ -394,9 +419,20 @@
   }
 
   // ---------- scatter
+  let scatterW = 0;
+  if (window.ResizeObserver) {
+    // opnieuw tekenen als de breedte merkbaar verandert (draaien van de gsm, of de tab Vergelijking wordt zichtbaar)
+    new ResizeObserver(() => {
+      const w = document.getElementById("scatter").clientWidth;
+      if (w && Math.abs(w - scatterW) > 24 && current.length) renderScatter(current);
+    }).observe(document.getElementById("scatter"));
+  }
   function renderScatter(list) {
     const el = document.getElementById("scatter");
-    const Wd = 620, H = 380, m = { l: 44, r: 16, t: 14, b: 40 };
+    // op de werkelijke breedte tekenen (niet verschalen), zodat de tekst ook op een gsm 11 px blijft
+    const bw = el.clientWidth || 620;
+    scatterW = bw;
+    const Wd = Math.max(340, Math.min(960, bw)), H = Wd < 520 ? 340 : 380, m = { l: 44, r: 16, t: 14, b: 40 };
     const pts = list.map((x) => x.s).filter((s) => s.r);
     const xMax = Math.max(LJ.fiets_max_km, Math.ceil(Math.max(...pts.map((s) => s.gevoel), 1)));
     const x = (v) => m.l + (v / xMax) * (Wd - m.l - m.r);
@@ -409,26 +445,50 @@
     g += `<text x="${(m.l + Wd - m.r) / 2}" y="${H - 6}" text-anchor="middle">gevoelsafstand ${BAO ? "route" : "fietsroute"} (km)</text>`;
     g += `<text transform="translate(12 ${(m.t + H - m.b) / 2}) rotate(-90)" text-anchor="middle">inspectiescore</text>`;
     const col = { gunstig: "var(--good)", gunstig_met_tekorten: "var(--warning)", ongunstig: "var(--critical)" };
-    pts.forEach((s) => {
-      const cx = x(s.gevoel), cy = y(s.sInsp);
-      g += `<circle data-id="${s.id}" cx="${cx}" cy="${cy}" r="${s.id === state.sel ? 9 : 7}" fill="${s.scored ? col[s.verslag.advies] : "var(--page)"}" stroke="${s.scored ? "var(--surface-1)" : col[s.verslag.advies] || "var(--text-secondary)"}" stroke-width="2"/>`;
+    const ink = { gunstig: "#fff", gunstig_met_tekorten: "#3a2a00", ongunstig: "#fff" };
+    // elk punt draagt zijn rang (zoals op de kaart), zodat ook punten zonder naam herkenbaar zijn; de beste eerst
+    // tekenen zou ze onder de rest leggen, dus de beste als laatste
+    const R = (s) => (s.id === state.sel ? 11 : 9);
+    [...pts].sort((a, b) => b.rank - a.rank).forEach((s) => {
+      const cx = x(s.gevoel), cy = y(s.sInsp), adv = s.verslag.advies;
+      const fill = s.scored ? col[adv] || "var(--text-secondary)" : "var(--page)";
+      const stroke = s.id === state.sel ? "var(--text-primary)" : s.scored ? "var(--surface-1)" : col[adv] || "var(--text-secondary)";
+      g += `<g class="pt" data-id="${s.id}"><circle cx="${cx}" cy="${cy}" r="${R(s)}" fill="${fill}" stroke="${stroke}" stroke-width="2"/>`
+        + `<text class="rk" x="${cx}" y="${cy + 3.5}" text-anchor="middle" style="fill:${s.scored ? ink[adv] || "#fff" : "var(--text-primary)"}">${s.rank}</text></g>`;
     });
-    const labelIds = new Set(list.slice(0, 4).map((r) => r.s.id).concat(state.sel ? [state.sel] : []));
-    const placed = [];
-    pts.filter((s) => labelIds.has(s.id)).sort((a, b) => b.sInsp - a.sInsp).forEach((s) => {
-      const name = s.naam.replace(/ \(.*\)/, "").replace(/ – .*/, "").replace("Technisch Instituut", "TI").replace("campus ", "").replace("GO! atheneum + middenschool", "GO!").slice(0, 26);
-      const cx = x(s.gevoel), w = name.length * 6, cy = y(s.sInsp);
-      const right = cx + 12 + w < Wd - m.r;
-      const lx = right ? cx + 11 : cx - 11 - w;
-      let ly = cy + 4, moved = true;
-      while (moved) { moved = false; for (const p of placed) if (Math.abs(p.y - ly) < 13 && lx < p.x + p.w && lx + w > p.x) { ly = p.y + 13; moved = true; } }
-      placed.push({ x: lx, y: ly, w });
-      if (Math.abs(ly - (cy + 4)) > 2) g += `<line x1="${cx}" y1="${cy}" x2="${right ? lx - 2 : lx + w + 2}" y2="${ly - 4}" stroke="var(--axis)"/>`;
-      g += `<text class="lbl" x="${lx}" y="${ly}">${esc(name)}</text>`;
+    // namen: zoveel als er passen zonder te botsen, in volgorde van de ranking; de top 3 en de gekozen school altijd
+    // (desnoods met een verbindingslijn)
+    const meet = document.createElement("canvas").getContext("2d");
+    meet.font = `11px ${getComputedStyle(el).fontFamily}`;
+    const boxes = pts.map((s) => ({ x: x(s.gevoel) - R(s), y: y(s.sInsp) - R(s), w: 2 * R(s), h: 2 * R(s) }));
+    const botst = (b) => b.x < m.l || b.x + b.w > Wd - m.r || b.y < 0 || b.y + b.h > H - m.b
+      || boxes.some((o) => b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y);
+    const verplicht = new Set(list.slice(0, 3).map((r) => r.s.id).concat(state.sel ? [state.sel] : []));
+    [...pts].sort((a, b) => (verplicht.has(b.id) - verplicht.has(a.id)) || a.rank - b.rank).forEach((s) => {
+      let name = SV.kortNaam(s.naam);
+      if (name.length > 34) name = name.slice(0, 33).trimEnd() + "…";
+      const pre = `${s.rank} · `;
+      const cx = x(s.gevoel), cy = y(s.sInsp), r = R(s) + 3, w = meet.measureText(pre + name).width, h = 13;
+      const kand = [[cx + r, cy - h / 2], [cx - r - w, cy - h / 2], [cx - w / 2, cy - r - h], [cx - w / 2, cy + r],
+                    [cx + r - 4, cy - r - h + 2], [cx + r - 4, cy + r - 2], [cx - r - w + 4, cy - r - h + 2], [cx - r - w + 4, cy + r - 2]];
+      let pos = kand.map(([bx, by]) => ({ x: bx, y: by, w, h })).find((b) => !botst(b));
+      let lijn = false;
+      if (!pos && verplicht.has(s.id)) {
+        // verder weg zoeken, met een lijntje naar het punt
+        for (let d = 2; d <= 8 && !pos; d++) {
+          pos = [[cx + r, cy - h / 2 + d * h], [cx + r, cy - h / 2 - d * h], [cx - r - w, cy - h / 2 + d * h], [cx - r - w, cy - h / 2 - d * h]]
+            .map(([bx, by]) => ({ x: bx + 8, y: by, w, h })).find((b) => !botst(b));
+        }
+        lijn = !!pos;
+      }
+      if (!pos) return;
+      boxes.push(pos);
+      if (lijn) g += `<line x1="${cx}" y1="${cy}" x2="${pos.x < cx ? pos.x + w : pos.x}" y2="${pos.y + h / 2}" stroke="var(--axis)"/>`;
+      g += `<text class="lbl" data-id="${s.id}" x="${pos.x}" y="${pos.y + 10}"><tspan class="lr">${pre}</tspan>${esc(name)}</text>`;
     });
     el.innerHTML = `<svg viewBox="0 0 ${Wd} ${H}" role="img" aria-label="Inspectiescore tegenover gevoelsafstand">${g}</svg>
-      <div class="legend" style="margin-top:6px"><span><i style="background:var(--good)"></i>✓ Gunstig</span><span><i style="background:var(--warning)"></i>! Gunstig met tekorten</span><span><i style="background:var(--critical)"></i>✕ Ongunstig</span><span><i style="border:2px solid var(--text-secondary);background:var(--page)"></i>oud verslag</span></div>`;
-    el.querySelectorAll("circle[data-id]").forEach((c) => {
+      <div class="legend" style="margin-top:6px"><span><i style="background:var(--good)"></i>✓ Gunstig</span><span><i style="background:var(--warning)"></i>! Gunstig met tekorten</span><span><i style="background:var(--critical)"></i>✕ Ongunstig</span><span><i style="border:2px solid var(--text-secondary);background:var(--page)"></i>oud verslag</span><span class="muted">· het cijfer is de rang</span></div>`;
+    el.querySelectorAll("[data-id]").forEach((c) => {
       const s = LJ.scholen.find((z) => z.id === c.dataset.id);
       bindTip(c, () => `<b>#${s.rank} ${esc(s.naam)}</b><div class="row"><span>Inspectiescore</span><span>${fmt(s.sInsp)}</span></div><div class="row"><span>Route</span><span>${fmt(s.r.km, 1)} km (gevoel ${fmt(s.gevoel, 1)})</span></div><div class="row"><span>Advies</span><span>${ADV[s.verslag.advies] || "–"}</span></div>`);
       c.onclick = () => select(s.id, true);
