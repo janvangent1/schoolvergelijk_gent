@@ -8,7 +8,10 @@ __pycache__/
 venv/
 deploy/deploy_config.json
 
-# bezoekersstatistieken van de beheerpagina (geen IP-adressen, maar wel eigen data)
+# bezoekersstatistieken, verversingslog en -instellingen van de beheerpagina
 data/stats.json
+data/refresh.*
 data/*.tmp
 data/*.broken-*
+web/*.tmp
+web/fiche/*.tmp

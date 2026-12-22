@@ -1,4 +1,5 @@
-.viz-root {
+/* kleuren op :root, zodat ook de tooltip, de shortlistbalk en het vergelijkvenster (buiten .viz-root) ze hebben */
+:root {
   color-scheme: light;
   --page: #f6f6f4;
   --surface-1: #ffffff;
@@ -25,7 +26,7 @@
   --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
   --good-text: #006c10;
 }
-:root[data-theme="dark"] .viz-root {
+:root[data-theme="dark"] {
   color-scheme: dark;
   --page: #0b0b0b;
   --surface-1: #191919;
@@ -45,7 +46,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--page); }
+body { background: var(--page); color: var(--text-primary); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; line-height: 1.45; }
 .viz-root {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   color: var(--text-primary);
@@ -348,3 +349,195 @@ body:not(.no-origin) #welcome { display: none; }
 .progress.big { height: 10px; border-radius: 5px; margin: 12px 0 4px; }
 .sitename { letter-spacing: -0.01em; }
 .tagline { margin: 0 0 2px; }
+
+/* ---------- niveau (lagere / middelbare school) + interesses */
+.niveaus { display: inline-flex; margin-top: 8px; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.niv { padding: 6px 16px; text-decoration: none; color: var(--text-primary); font-weight: 650; font-size: 13.5px; }
+.niv + .niv { border-left: 1px solid var(--border); }
+.niv:hover { background: var(--hover); }
+.niv.on { background: var(--text-primary); color: var(--page); }
+.tabs-lbl { align-self: center; margin-right: 4px; }
+.tab { padding: 5px 12px; }
+body.choose .viewpanel, body.choose #viewTabs, body.choose .sub { display: none !important; }
+body.choose #welcome { display: block !important; }
+.choice { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+.choicebtn { display: block; border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; background: var(--surface-1); text-decoration: none; color: var(--text-primary); }
+.choicebtn > a { display: block; text-decoration: none; color: inherit; }
+a.choicebtn:hover, .choicebtn > a:hover b { color: var(--series-1); }
+.choicebtn b { display: block; font-size: 18px; margin-bottom: 4px; }
+.choicebtn span { display: block; color: var(--text-secondary); font-size: 13.5px; line-height: 1.45; }
+.choicebtn .chips { margin-top: 10px; font-size: 13px; color: var(--text-secondary); display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.pickchip { text-decoration: none; color: var(--text-primary); font-size: 13px; padding: 3px 10px; }
+.pickchip:hover { border-color: var(--series-1); }
+@media (max-width: 640px) { .choice { grid-template-columns: 1fr; } }
+
+/* ---------- ranking met kaart en detail ernaast (breed scherm), eronder (smaller) */
+.rank-side { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 960px) { .rank-side { grid-template-columns: 1fr; } }
+@media (min-width: 1180px) {
+  .rank-layout:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 16px; align-items: start; }
+  .rank-side {
+    display: block; position: sticky; top: 58px; max-height: calc(100vh - 66px); overflow-y: auto;
+    overscroll-behavior: contain; scrollbar-width: thin; border-radius: 12px;
+  }
+  .rank-side #map { height: min(400px, 46vh); }
+  .rank-side .detail .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* smallere ranking: het advies als icoon (de tekst staat in de tooltip en rechts in het detail) */
+  .rank-layout .rrow { grid-template-columns: 22px 26px minmax(180px, 290px) minmax(0, 1fr) 34px 36px 88px 46px; }
+  .rank-layout .rrow .badge { padding: 2px 6px; }
+  .rank-layout .rrow .badge .bt { display: none; }
+}
+.mapcard .card-head { margin-bottom: 4px; }
+.map-title { margin: 0 0 6px; min-height: 1.4em; }
+.seg-ctl { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.seg-ctl button { font: inherit; font-size: 13px; font-weight: 600; padding: 4px 12px; border: 0; background: var(--surface-1); color: var(--text-primary); cursor: pointer; }
+.seg-ctl button + button { border-left: 1px solid var(--border); }
+.seg-ctl button:hover { background: var(--hover); }
+.seg-ctl button.on { background: var(--text-primary); color: var(--page); }
+.maptoggles[hidden] { display: none; }
+.school-pin { border-color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); transition: transform .12s; }
+.school-pin.big { width: 28px; height: 28px; font-size: 12px; }
+.school-pin.sel { border-color: #fff; box-shadow: 0 0 0 3px var(--text-primary), 0 2px 6px rgba(0,0,0,.4); transform: scale(1.25); }
+.legend i.dotlg { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--surface-1); box-shadow: 0 0 0 1px var(--border); }
+
+/* gewichten en filters: inklapbaar (op een gsm standaard dicht) */
+.ctl-det > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; position: relative; padding-right: 22px; }
+.ctl-det > summary::-webkit-details-marker { display: none; }
+.ctl-det > summary::after { content: "▾"; position: absolute; right: 2px; top: 0; color: var(--text-secondary); transition: transform .15s; }
+.ctl-det:not([open]) > summary::after { transform: rotate(-90deg); }
+.ctl-det[open] .ctl-sum, .ctl-det:not([open]) .ctl-hint { display: none; }
+.ctl-sum { flex-basis: 100%; }
+.ctl-body { display: grid; gap: 10px; margin-top: 10px; }
+.fgrp { font-weight: 600; color: var(--text-primary); }
+
+/* ranking-rij: knoppen die enkel op een gsm (opengeklapt) verschijnen */
+.rrow .acts { display: none; }
+a.btnlink, .btnlink { display: inline-block; text-decoration: none; text-align: center; }
+a.primary { background: var(--series-1); color: #fff; border-radius: 8px; padding: 6px 12px; font-weight: 600; }
+a.primary:hover { filter: brightness(1.08); }
+button.linkbtn { background: none; border: 0; padding: 0; font: inherit; color: var(--series-1); cursor: pointer; font-weight: 600; }
+button.linkbtn:hover { text-decoration: underline; }
+button.primary:disabled, button.ghost:disabled { opacity: .45; cursor: default; }
+
+/* ---------- shortlist: balk onderaan + vergelijkvenster */
+.shortbar {
+  position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 50;
+  width: min(920px, calc(100% - 24px)); display: flex; align-items: center; gap: 12px;
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 14px; padding: 8px 10px 8px 14px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.18);
+}
+.shortbar[hidden] { display: none; }
+.sb-n { white-space: nowrap; font-size: 13.5px; }
+.sb-chips { display: flex; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.sb-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 220px; font-size: 12.5px; padding: 2px 4px 2px 10px; border-radius: 999px; background: var(--page); border: 1px solid var(--border); white-space: nowrap; }
+.sb-chip { overflow: hidden; text-overflow: ellipsis; }
+.sb-chip button { border: 0; background: none; color: var(--text-secondary); font-size: 15px; line-height: 1; padding: 0 4px; cursor: pointer; border-radius: 50%; }
+.sb-chip button:hover { color: var(--critical); }
+.sb-hint { white-space: nowrap; }
+.shortbar .primary { white-space: nowrap; }
+body.has-shortbar .viz-root { padding-bottom: 90px; }
+.short-dlg {
+  width: min(1100px, calc(100% - 24px)); max-height: calc(100vh - 40px); padding: 16px 18px;
+  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 12px;
+  box-shadow: 0 10px 40px rgba(0,0,0,.3);
+}
+.short-dlg::backdrop { background: rgba(0,0,0,.45); }
+.short-dlg .short-actions { margin-top: 0; }
+.toast {
+  position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 60; max-width: calc(100% - 32px);
+  background: var(--text-primary); color: var(--page); padding: 10px 16px; border-radius: 10px; font-size: 13.5px;
+  box-shadow: 0 6px 20px rgba(0,0,0,.25);
+}
+.toast[hidden] { display: none; }
+
+/* bezoeken: filters en agenda */
+.kfilters { margin: 10px 0 4px; }
+.kfilters[hidden] { display: none; }
+.kmoment .kkm { font-variant-numeric: tabular-nums; }
+.kmoment .linkbtn { margin-left: auto; }
+.addr-edit-w { display: none; }
+
+/* ---------- gsm */
+@media (max-width: 760px) {
+  .viz-root { padding: 12px 12px 32px; }
+  .card { padding: 12px; border-radius: 10px; }
+  h1, .sitename { font-size: 20px; }
+  .tagline { display: none; }
+  .top { gap: 8px; margin-bottom: 8px; }
+  /* niveau en interesse: één rij om horizontaal te vegen */
+  .tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -12px; padding-right: 12px; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tabs .tab { white-space: nowrap; }
+  .tabs-lbl { display: none; }
+  /* adres: ingeklapt tot de statusregel, "wijzig" klapt het open */
+  .addr.has-o:not(.open) > label, .addr.has-o:not(.open) .addr-row { display: none; }
+  .addr-edit-w { display: inline; }
+  #lijstUitleg { margin: 0 0 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; cursor: pointer; }
+  #lijstUitleg.open { display: block; }
+  .viewtabs { margin: 4px 0; padding: 6px 0 8px; }
+  .viewtab { flex: 1; text-align: center; padding: 6px 8px; }
+  .rank-help { display: none; }
+  .sliders { grid-template-columns: 1fr; }
+  .qsl input { width: 120px; }
+  /* compacte rij: naam + totaal, balk, afstand + advies; tikken klapt adres, bezoek en knoppen open */
+  .rrow {
+    grid-template-columns: 22px 20px minmax(0, 1fr) auto;
+    grid-template-areas: "pick rk nm tot" ". . bar bar" ". . adv km" ". . acts acts";
+    row-gap: 5px; padding: 10px 2px; border-radius: 0; border-bottom: 1px solid var(--grid);
+  }
+  .rrow .nm { white-space: normal; font-size: 14.5px; }
+  .rrow .nm small { display: none; }
+  .rrow.open .nm small { display: block; }
+  .rrow .tot { font-size: 15px; }
+  .rrow a.more { display: none; }
+  .rrow .bar { height: 10px; }
+  .rrow .km { align-self: center; }
+  .rrow.open .acts { display: flex; gap: 8px; grid-area: acts; margin-top: 4px; }
+  .rrow .acts > * { flex: 1; }
+  .rrow.open { background: var(--hover); }
+  .rrow.sel { background: transparent; }
+  .rrow.sel .rk { color: var(--series-1); font-weight: 700; }
+  /* shortlist */
+  .sb-chips { display: none; }
+  .sb-hint { white-space: normal; text-align: right; }
+  .shortbar { justify-content: space-between; bottom: 10px; }
+  .short-dlg { padding: 12px; max-height: calc(100vh - 20px); width: calc(100% - 12px); }
+  .kmoment .linkbtn { margin-left: 0; }
+}
+.adv-lg { display: none !important; }
+@media (min-width: 1180px) { .adv-lg { display: inline-flex !important; } }
+.rank-side .moment { grid-template-columns: minmax(0, 1fr) auto; }
+.rank-side .moment > :last-child { grid-column: 1 / -1; }
+/* fiche */
+.facts-det > summary { cursor: pointer; color: var(--text-secondary); font-size: 13px; margin-top: 8px; }
+.facts-det[open] > summary { display: none; }
+.bezoek-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.bezoek-top p { margin: 0; }
+@media (max-width: 760px) {
+  .fiche-title { font-size: 20px; }
+  .contact { gap: 4px 14px; font-size: 13px; }
+  .kv6 { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .crumbs { margin-bottom: 6px; }
+}
+@media (max-width: 860px) { .top { align-items: stretch; } .top > div { min-width: 0; } }
+@media (max-width: 760px) {
+  .kv { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* routebalken: naam + score, daaronder de balk en de cijfers */
+  .rb { grid-template-columns: minmax(0, 1fr) 40px; grid-template-areas: "nm sc" "bar bar" "st st"; row-gap: 2px; padding: 6px 4px; }
+  .rb .nm { grid-area: nm; } .rb .rbtrack { grid-area: bar; } .rb .st { grid-area: st; text-align: left; } .rb .sc { grid-area: sc; }
+  .rb.head { display: none; }
+}
+
+/* vergelijkvenster: sluitknop rechtsboven, eerste kolom blijft staan bij horizontaal scrollen */
+.short-dlg .card-head { padding-right: 44px; }
+#shortClose { position: absolute; top: 12px; right: 12px; }
+.short-dlg { position: fixed; }
+table.short tbody th, table.short thead th:first-child { position: sticky; left: 0; background: var(--surface-1); z-index: 1; }
+@media (max-width: 760px) {
+  table.short { min-width: 0; width: auto; }
+  table.short th, table.short td { padding: 6px 8px; }
+  table.short tbody th { width: 96px; white-space: normal; font-size: 12px; }
+  table.short td { min-width: 150px; }
+  table.short td .chips { min-width: 0; }
+  table.short .chip { white-space: normal; }
+}

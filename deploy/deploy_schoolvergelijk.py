@@ -43,6 +43,7 @@ BASE_RESERVED_PORTS = {
     8766: "hockey",
     8800: "automation",
     8810: "change",
+    17777: "brouter-local",
 }
 BASE_NEIGHBOR_PORTS = {
     80: "nginx",
@@ -80,7 +81,15 @@ DEFAULT_DOMAIN = "scholen.jbouquet.be"
 DEFAULT_HOST = "192.168.1.11"
 DEFAULT_REMOTE = "/home/pi/schoolvergelijk"
 
-UPLOAD_ROOT_FILES = ("launcher.py", "build_data.py", "admin.py", "README.md")
+UPLOAD_ROOT_FILES = ("launcher.py", "build_data.py", "admin.py", "refresh.py", "README.md")
+# Optional own BRouter on the Pi (button "Install local BRouter"): bike routes are then calculated on the Pi
+# itself, in well under a second, instead of queueing at the free public server brouter.de (which stays the
+# fallback). It listens on 127.0.0.1 only.
+BROUTER_UNIT = "brouter-local"
+BROUTER_VERSION = "1.7.11"
+BROUTER_PORT = 17777
+BROUTER_SEGMENT = "E0_N50.rd5"   # 0-5 E, 50-55 N: all of Flanders
+BROUTER_URL = f"http://127.0.0.1:{BROUTER_PORT}/brouter"
 # Holds the /admin password on the Pi. Only root can read it; systemd passes it to launcher.py.
 ADMIN_ENV_FILE = "/etc/schoolvergelijk.env"
 SKIP_WEB_NAMES = {".DS_Store", "Thumbs.db"}
@@ -184,7 +193,8 @@ def admin_env_line(password):
     return f"SCHOOLVERGELIJK_ADMIN_PASSWORD_B64={encoded}"
 
 
-def service_unit(user, remote_dir, port, python_bin):
+def service_unit(user, remote_dir, port, python_bin, local_brouter=False):
+    brouter_env = f"Environment=SCHOOLVERGELIJK_BROUTER={BROUTER_URL}\n" if local_brouter else ""
     return f"""[Unit]
 Description=Schoolvergelijk
 After=network.target
@@ -197,8 +207,8 @@ ExecStart={python_bin} {remote_dir}/launcher.py --host 127.0.0.1 --port {port} -
 Restart=always
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
-EnvironmentFile=-{ADMIN_ENV_FILE}
-MemoryMax=128M
+{brouter_env}EnvironmentFile=-{ADMIN_ENV_FILE}
+MemoryMax=256M
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=100
 
@@ -321,10 +331,59 @@ def files_to_upload():
         raise RuntimeError("Site files are missing: " + ", ".join(missing or ["web/index.html or web/data.js"]))
     found = [PROJECT_ROOT / name for name in UPLOAD_ROOT_FILES]
     for path in web.rglob("*"):
-        if not path.is_file() or path.name in SKIP_WEB_NAMES or path.suffix == ".pyc":
+        if not path.is_file() or path.name in SKIP_WEB_NAMES or path.suffix in (".pyc", ".tmp"):
             continue
         found.append(path)
     return found
+
+
+def data_date(head):
+    """The date in data.js ('gegenereerd' is its first key), or '' when the file has none."""
+    m = re.search(rb'"gegenereerd":"(\d{4}-\d\d-\d\d)"', head or b"")
+    return m.group(1).decode() if m else ""
+
+
+def data_format(head):
+    """The structure version of data.js ('formaat', right after 'gegenereerd'); 1 for files from before it existed."""
+    m = re.search(rb'"formaat":(\d+)', head or b"")
+    return int(m.group(1)) if m else 1
+
+
+# Caches of the route server in data/cache: kept on a deploy (routes do not go stale; launcher.py prunes them by age).
+ROUTE_CACHE_DIRS = ("route2", "names")
+
+
+def clear_build_cache(sftp, cache_dir, log):
+    """Empty the school-data cache on the Pi (reports, school pages, register exports, geocoding), so the next
+    refresh there fetches everything again. The route caches stay."""
+    removed = 0
+
+    def wipe(path):
+        nonlocal removed
+        for entry in sftp.listdir_attr(path):
+            child = f"{path}/{entry.filename}"
+            if stat.S_ISDIR(entry.st_mode):
+                wipe(child)
+                sftp.rmdir(child)
+            else:
+                sftp.remove(child)
+                removed += 1
+
+    try:
+        entries = sftp.listdir_attr(cache_dir)
+    except OSError:
+        return
+    for entry in entries:
+        if entry.filename in ROUTE_CACHE_DIRS:
+            continue
+        path = f"{cache_dir}/{entry.filename}"
+        if stat.S_ISDIR(entry.st_mode):
+            wipe(path)
+            sftp.rmdir(path)
+        else:
+            sftp.remove(path)
+            removed += 1
+    log(f"  school-data cache on the Pi cleared ({removed} files); route cache kept")
 
 
 def upload_site(ssh, remote_dir, log):
@@ -332,6 +391,19 @@ def upload_site(ssh, remote_dir, log):
     sftp = ssh.client.open_sftp()
     kept = set()
     try:
+        # Every deploy puts this PC's school data on the Pi (web/data.js and web/fiche/): the PC builds the full
+        # version (pypdf reads the score tables of the inspection reports), the Pi only a light one. A school-data
+        # refresh on the Pi (admin page, nightly) starts again from this copy.
+        remote_data = f"{remote_dir}/web/data.js"
+        try:
+            with sftp.file(remote_data, "rb") as handle:
+                pi_date = data_date(handle.read(200))
+        except OSError:
+            pi_date = ""
+        with open(PROJECT_ROOT / "web" / "data.js", "rb") as handle:
+            pc_date = data_date(handle.read(200))
+        log(f"  school data: this PC's ({pc_date or '?'}) replaces the Pi's ({pi_date or 'none'})")
+        clear_build_cache(sftp, f"{remote_dir}/data/cache", log)
         _mkdirs(sftp, remote_dir)
         _mkdirs(sftp, f"{remote_dir}/web")
         _mkdirs(sftp, f"{remote_dir}/data/cache")
@@ -339,7 +411,8 @@ def upload_site(ssh, remote_dir, log):
             relative = local.relative_to(PROJECT_ROOT).as_posix()
             remote = f"{remote_dir}/{relative}"
             _mkdirs(sftp, remote.rsplit("/", 1)[0])
-            log(f"  upload {relative}")
+            if "/fiche/" not in f"/{relative}":   # ±190 small files: summarised below
+                log(f"  upload {relative}")
             sftp.put(str(local), remote)
             kept.add(remote)
         web_root = f"{remote_dir}/web"
@@ -349,7 +422,8 @@ def upload_site(ssh, remote_dir, log):
                 sftp.remove(stale)
     finally:
         sftp.close()
-    log(f"  {len(paths)} files uploaded. data/cache/ on the Pi was left in place.")
+    fiches = sum(1 for p in paths if "fiche" in p.parts)
+    log(f"  {len(paths)} files uploaded ({fiches} school details in web/fiche/).")
 
 
 def parse_snapshot(text):
@@ -436,7 +510,11 @@ def install_service(ssh, remote_dir, port, admin_password, log):
     if code != 0:
         raise RuntimeError("ss is not installed on the Pi, so the port check cannot run.")
 
-    unit = service_unit(ssh.username, remote_dir, port, python_bin)
+    code, _, _ = ssh.run(f"test -f /etc/systemd/system/{BROUTER_UNIT}.service")
+    local_brouter = code == 0
+    if local_brouter:
+        log(f"Local BRouter found: routes are calculated on the Pi ({BROUTER_URL}), brouter.de is the fallback.")
+    unit = service_unit(ssh.username, remote_dir, port, python_bin, local_brouter)
     # One line per failed attempt instead of a traceback: the reason the service failed is in its journal.
     # The page header is built by JavaScript, so the static index.html is checked for the scripts it loads,
     # and data.js for the generated school data.
@@ -540,6 +618,113 @@ echo "SERVICE_OK"
         log("The admin password already on the Pi is kept (the field was left empty).")
 
 
+def brouter_unit(user, home):
+    return f"""[Unit]
+Description=BRouter, local bike routing for schoolvergelijk
+After=network.target
+
+[Service]
+Type=simple
+User={user}
+WorkingDirectory={home}
+ExecStart=/usr/bin/java -Xmx256M -Xms64M -Xmn16M -DmaxRunningTime=60 -cp {home}/brouter-{BROUTER_VERSION}.jar btools.server.RouteServer segments4 profiles2 customprofiles {BROUTER_PORT} 4 127.0.0.1
+Restart=always
+RestartSec=5
+Nice=5
+MemoryMax=512M
+# BRouter logs every request with its coordinates: those are addresses, keep them out of the journal
+StandardOutput=null
+StandardError=journal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=50
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def install_brouter(ssh, log):
+    """Install or update the local BRouter: Java 17 (apt, only if java is missing), the BRouter release
+    from GitHub, the map segment for Flanders from brouter.de (again only when that one is newer) and
+    the brouter-local service. Other services are not touched."""
+    home = f"/home/{ssh.username}/brouter"
+    owner = shlex.quote(ssh.username)
+    sftp = ssh.client.open_sftp()
+    try:
+        with sftp.file("/tmp/brouter-local.service", "wb") as handle:
+            handle.write(brouter_unit(ssh.username, home).encode("utf-8"))
+    finally:
+        sftp.close()
+    zip_url = f"https://github.com/abrensch/brouter/releases/download/v{BROUTER_VERSION}/brouter-{BROUTER_VERSION}.zip"
+    seg_url = f"https://brouter.de/brouter/segments4/{BROUTER_SEGMENT}"
+    test = f"http://127.0.0.1:{BROUTER_PORT}/brouter?lonlats=3.7215,51.0545|3.7186,51.0536&profile=trekking&alternativeidx=0&format=geojson"
+    script = f"""
+set -eu
+H={shlex.quote(home)}
+if ss -ltnH "sport = :{BROUTER_PORT}" | grep -q . && [ "$(systemctl is-active {BROUTER_UNIT} 2>/dev/null || true)" != "active" ]; then
+  echo "PORT_BUSY"; ss -ltnH "sport = :{BROUTER_PORT}" || true; exit 3
+fi
+if ! command -v java >/dev/null 2>&1; then
+  echo "Installing Java 17 (openjdk-17-jre-headless)..."
+  if ! DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openjdk-17-jre-headless >/tmp/brouter-apt.log 2>&1; then
+    tail -n 20 /tmp/brouter-apt.log; echo "APT_FAILED"; exit 4
+  fi
+fi
+java -version 2>&1 | head -n 1
+install -d -o {owner} -g "$(id -gn {owner})" "$H" "$H/segments4" "$H/customprofiles"
+if [ ! -s "$H/brouter-{BROUTER_VERSION}.jar" ]; then
+  echo "Downloading BRouter {BROUTER_VERSION}..."
+  rm -rf /tmp/brouter-x; mkdir -p /tmp/brouter-x
+  curl -fsSL --retry 2 -o /tmp/brouter-x/b.zip {shlex.quote(zip_url)}
+  python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" /tmp/brouter-x/b.zip /tmp/brouter-x
+  jar=$(find /tmp/brouter-x -name 'brouter-*-all.jar' | head -n 1)
+  prof=$(find /tmp/brouter-x -type d -name profiles2 | head -n 1)
+  if [ -z "$jar" ] || [ -z "$prof" ]; then echo "BROUTER_ZIP_UNEXPECTED"; find /tmp/brouter-x -maxdepth 2 | head -n 30; exit 5; fi
+  install -m 644 -o {owner} "$jar" "$H/brouter-{BROUTER_VERSION}.jar"
+  rm -rf "$H/profiles2"; cp -r "$prof" "$H/profiles2"; chown -R {owner} "$H/profiles2"
+  rm -rf /tmp/brouter-x
+fi
+echo "Map segment {BROUTER_SEGMENT}: downloading when brouter.de has a newer one..."
+rm -f "$H/segments4/{BROUTER_SEGMENT}.new"
+if [ -s "$H/segments4/{BROUTER_SEGMENT}" ]; then
+  curl -fsSL --retry 2 -z "$H/segments4/{BROUTER_SEGMENT}" -o "$H/segments4/{BROUTER_SEGMENT}.new" {shlex.quote(seg_url)} || true
+else
+  curl -fsSL --retry 2 -o "$H/segments4/{BROUTER_SEGMENT}.new" {shlex.quote(seg_url)}
+fi
+if [ -s "$H/segments4/{BROUTER_SEGMENT}.new" ]; then
+  mv -f "$H/segments4/{BROUTER_SEGMENT}.new" "$H/segments4/{BROUTER_SEGMENT}"; echo "  new segment installed"
+else
+  rm -f "$H/segments4/{BROUTER_SEGMENT}.new"; echo "  segment is up to date"
+fi
+chown {owner} "$H/segments4/{BROUTER_SEGMENT}"
+ls -l "$H/segments4/{BROUTER_SEGMENT}"
+install -m 644 /tmp/brouter-local.service /etc/systemd/system/{BROUTER_UNIT}.service
+rm -f /tmp/brouter-local.service
+systemctl daemon-reload
+systemctl enable {BROUTER_UNIT} >/dev/null 2>&1
+systemctl restart {BROUTER_UNIT}
+for i in $(seq 1 60); do
+  if out=$(curl -fsS -m 20 -o /dev/null -w '%{{http_code}} %{{time_total}}s' {shlex.quote(test)} 2>&1); then
+    echo "BROUTER_OK test route: $out"; ss -ltnH "sport = :{BROUTER_PORT}"; exit 0
+  fi
+  sleep 1
+done
+echo "BROUTER_FAILED $out"
+systemctl status {BROUTER_UNIT} --no-pager -n 0 || true
+journalctl -u {BROUTER_UNIT} -n 20 --no-pager -o cat || true
+exit 6
+"""
+    log("Installing the local BRouter (Java, BRouter, map of Flanders). The first time this downloads ~150 MB...")
+    code, out, err = ssh.sudo_bash(script, timeout=1800)
+    if out.strip():
+        log(out.rstrip())
+    if code != 0:
+        detail = "\n".join(part for part in (out.strip(), err.strip()) if part)
+        if "PORT_BUSY" in out:
+            raise RuntimeError(f"Port {BROUTER_PORT} is already taken by something else.\n{detail}")
+        raise RuntimeError(f"Could not install the local BRouter.\n{detail}")
+
+
 def cloudflare_steps(domain, port):
     subdomain, _, zone = domain.partition(".")
     if not zone:
@@ -629,7 +814,7 @@ class DeployApp:
 
         ttk.Label(
             app_frame,
-            text="The service listens on 127.0.0.1 only. Misio stays on 8765, hockey on 8766. Route cache and visit counts on the Pi are kept. "
+            text="The service listens on 127.0.0.1 only. Misio stays on 8765, hockey on 8766. Route cache and visit counts on the Pi are kept; the school data is always replaced by this PC's and its cache on the Pi is cleared. "
             "The admin password is for /admin (the statistics page); left empty, the one already on the Pi is kept.",
             wraplength=680,
         ).grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
@@ -644,6 +829,8 @@ class DeployApp:
         self.restart_btn.pack(side=tk.LEFT, padx=(8, 0))
         self.check_btn = ttk.Button(buttons, text="Check other sites", command=self._on_check)
         self.check_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.brouter_btn = ttk.Button(buttons, text="Install local BRouter", command=self._on_brouter)
+        self.brouter_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         ttk.Label(root, text="Log").grid(row=3, column=0, sticky=tk.W)
         self.log_box = scrolledtext.ScrolledText(root, height=18, wrap=tk.WORD, font=("Consolas", 9))
@@ -731,7 +918,7 @@ class DeployApp:
     def _set_busy(self, busy):
         self._busy = busy
         state = tk.DISABLED if busy else tk.NORMAL
-        for button in (self.deploy_btn, self.upload_btn, self.restart_btn, self.check_btn):
+        for button in (self.deploy_btn, self.upload_btn, self.restart_btn, self.check_btn, self.brouter_btn):
             button.configure(state=state)
 
     def _start(self, title, work):
@@ -834,6 +1021,26 @@ class DeployApp:
                 ssh.close()
 
         self._start("Restart the schoolvergelijk service", work)
+
+    def _on_brouter(self):
+        def work(settings):
+            ssh = self._connect(settings)
+            try:
+                before = snapshot(ssh)
+                install_brouter(ssh, self.log)
+                # schoolvergelijk again, so its unit points at the local BRouter
+                install_service(ssh, settings["remote_dir"], settings["app_port"], settings["admin_password"], self.log)
+                after = snapshot(ssh)
+                self.log("Other sites after installing BRouter:")
+                self.log(format_snapshot(*after))
+                problems = neighbour_regressions(before, after)
+                if problems:
+                    raise RuntimeError("BRouter was installed, but a neighbouring service changed:\n" + "\n".join(problems))
+                self.log("Done. Run this button again now and then to fetch a newer map of Flanders (brouter.de updates it weekly).")
+            finally:
+                ssh.close()
+
+        self._start("Install the local BRouter on the Pi", work)
 
     def _on_check(self):
         def work(settings):

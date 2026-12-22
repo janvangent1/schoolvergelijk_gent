@@ -4,6 +4,14 @@
   const D = window.SCHOOL_DATA;
   const SV = (window.SV = { D });
   if (!D) return;
+  // scores staan compact in data.js: [onderdeel, criterium, score] als plaatsen in D.namen
+  if (D.namen) {
+    for (const s of Object.values(D.scholen)) {
+      const v = s.verslag;
+      if (v && v.ratings && v.ratings.length && Array.isArray(v.ratings[0]))
+        v.ratings = v.ratings.map(([a, b, c]) => ({ sectie: D.namen[a], criterium: D.namen[b], score: c }));
+    }
+  }
 
   // ---------- thema
   const root = document.documentElement;
@@ -14,14 +22,40 @@
   };
   SV.css = (v) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
 
-  // ---------- lijst
+  // ---------- lijst en niveau (lagere of middelbare school)
+  // De lijst komt uit de URL, anders de laatst gekozen lijst. Is er nog niets gekozen, dan toont de
+  // startpagina eerst de keuze lagere of middelbare school (SV.needChoice).
   const params = new URLSearchParams(location.search);
   SV.params = params;
-  SV.lijstKey = D.lijsten[params.get("lijst")] ? params.get("lijst") : "stem";
+  const LIJST_KEY = "sv_lijst";
+  let key = params.get("lijst");
+  if (!D.lijsten[key]) {
+    const saved = localStorage.getItem(LIJST_KEY);
+    key = D.lijsten[saved] ? saved : null;
+  }
+  SV.needChoice = !key;
+  SV.lijstKey = key || "stem";
+  if (key) {
+    localStorage.setItem(LIJST_KEY, key);
+    localStorage.setItem(`${LIJST_KEY}::${D.lijsten[key].niveau}`, key);
+  }
   SV.L = D.lijsten[SV.lijstKey];
+  SV.niveau = SV.L.niveau;
+  SV.isBao = SV.niveau === "bao";
+  SV.stemLike = SV.lijstKey === "stem" || SV.lijstKey === "iw";
+  /** De lijst om naartoe te gaan voor een niveau: de laatst gebruikte van dat niveau, anders de eerste. */
+  SV.lijstVoor = (niveau) => {
+    const saved = localStorage.getItem(`${LIJST_KEY}::${niveau}`);
+    return D.lijsten[saved] ? saved : D.niveaus[niveau].lijsten[0];
+  };
+  // Een lijst bevat enkel id's en de score voor het aanbod; de school zelf staat één keer in D.scholen.
+  SV.L.scholen = SV.L.scholen.map((e) => Object.assign({}, D.scholen[e.id], e)).filter((s) => s.naam);
 
   // ---------- constanten
-  SV.COMP = [
+  SV.COMP = SV.isBao ? [
+    { key: "insp", label: "Inspectie­oordeel", color: "--series-1", def: 45 },
+    { key: "fiets", label: "Weg naar school (afstand × kwaliteit)", color: "--series-3", def: 55 },
+  ] : [
     { key: "insp", label: "Inspectie­oordeel", color: "--series-1", def: 40 },
     { key: "aanbod", label: SV.L.aanbod_label, color: "--series-2", def: 25 },
     { key: "fiets", label: "Fietsroute (afstand × kwaliteit)", color: "--series-3", def: 35 },
@@ -41,7 +75,7 @@
   SV.OLP = ["Leef- en leerklimaat", "Leer- en ontwikkelingsgerichte didactiek", "Effectieve feedback", "Materiële leef- en leeromgeving", "Onderwijs en begeleiding op maat"];
   SV.OLP_SHORT = ["Leef- & leerklimaat", "Didactiek", "Feedback", "Materiële omgeving", "Begeleiding op maat"];
   SV.STEM_SECT = /SC ?6|STEM|exacte wetenschappen|inzake wiskunde|in technologie|Natuurwetenschappen in de eerste|DBK|technieken/i;
-  SV.NON_OLP = /^(Kwaliteitsontwikkeling|Begeleidingsprincipes|Het personeelsbeleid|De rapportering|Personeelsbeleid)/i;
+  SV.NON_OLP = /^(Kwaliteitsontwikkeling|Begeleidingsprincipes|Het personeelsbeleid|De rapportering|Personeelsbeleid|De leerlingenbegeleiding|Het omgaan met diversiteit|(De )?studiebekrachtiging)/i;
 
   // ---------- helpers
   SV.clamp = (x, a = 0, b = 100) => Math.max(a, Math.min(b, x));
@@ -59,7 +93,7 @@
   };
   SV.fmt = (x, d = 0) => (x == null || Number.isNaN(x) ? "–" : x.toLocaleString("nl-BE", { minimumFractionDigits: d, maximumFractionDigits: d }));
   SV.esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  SV.advBadge = (a) => (a ? `<span class="badge ${a}"><span class="dot"></span>${SV.ADV_ICON[a]} ${SV.ADV[a]}</span>` : "");
+  SV.advBadge = (a) => (a ? `<span class="badge ${a}" title="Doorlichting: ${SV.ADV[a]}"><span class="dot"></span>${SV.ADV_ICON[a]}<span class="bt"> ${SV.ADV[a]}</span></span>` : "");
   SV.schoolUrl = (id) => `school.html?lijst=${SV.lijstKey}&id=${encodeURIComponent(id)}`;
   SV.INFO_SOORT = { opendeurdag: "Opendeurdag", infoavond: "Infoavond", infomoment: "Infomoment" };
   SV.isoToday = () => {
@@ -78,7 +112,17 @@
   SV.volgend = (s) => SV.komend(s)[0] || null;
   SV.momentKort = (m) => `${SV.fmtDag(m.datum, true)}${m.tijd ? " · " + m.tijd : ""}`;
   // "geen": de school zelf heeft geen 1ste graad; die zit dan meestal in een aparte middenschool
-  SV.graadLabel = (s) => (s.eerste_graad === "geen" ? "geen eigen 1ste graad (vaak een aparte middenschool)" : `1ste graad: ${s.eerste_graad}`);
+  SV.graadLabel = (s) => (s.middenschool ? `middenschool (enkel 1ste graad: ${s.eerste_graad})`
+    : s.eerste_graad === "geen" ? "geen eigen 1ste graad (vaak een aparte middenschool)" : `1ste graad: ${s.eerste_graad}`);
+  SV.KLEUTER = { ja: "met kleuterschool", elders: "kleuterschool op een andere vestiging", nee: "geen kleuterschool" };
+  SV.methodeLabel = (s) => (s.methode ? (/methode|onderwijs$|GOVA|school$/i.test(s.methode) ? s.methode : s.methode + "school") : "");
+  /** De korte extra regel onder de naam: graad (middelbaar) of methode en kleuterschool (lager). */
+  SV.extraLabel = (s) => (s.niveau === "bao"
+    ? [SV.methodeLabel(s), SV.KLEUTER[s.kleuter]].filter(Boolean).join(" · ")
+    : SV.graadLabel(s));
+  /** Reistijd: te voet voor de lagere school, met de fiets voor de middelbare. */
+  SV.minutenVoor = (km, fietsMin) => (SV.isBao ? Math.round((km / D.wandel_kmu) * 60) : fietsMin ?? Math.round((km / D.fiets_kmu) * 60));
+  SV.tijdWoord = SV.isBao ? "te voet" : "met de fiets";
   SV.bronLabel = (bron) => (!bron || bron === "Onderwijskiezer" ? "Onderwijskiezer" : "schoolwebsite");
 
   // ---------- tooltip
@@ -143,7 +187,14 @@
     if (!o) return null;
     return loadStore(o)[`${s.id}#${ci}`] || null;
   };
-  SV.missingRoutes = (scholen) => scholen.filter((s) => !SV.route(s, 0));
+  /** De scholen waarvoor een echte route berekend wordt. Bij de lagere scholen (veel scholen, kleine afstanden)
+   *  enkel de dichtstbijzijnde L.route_max; voor de andere blijft de afstand een schatting. */
+  SV.routeTargets = (scholen) => {
+    const n = SV.L.route_max, o = SV.origin();
+    if (!n || !o || scholen.length <= n) return scholen;
+    return scholen.map((s) => [SV.hav(o.lat, o.lon, s.lat, s.lon), s]).sort((a, b) => a[0] - b[0]).slice(0, n).map((x) => x[1]);
+  };
+  SV.missingRoutes = (scholen) => SV.routeTargets(scholen).filter((s) => !SV.route(s, 0));
   /** Klaar om te tonen: er is een server en een adres. Ontbrekende routes worden intussen geschat. */
   SV.ready = () => SV.hasServer && !!SV.origin();
 
@@ -165,10 +216,11 @@
     return om.length >= 3 ? { omweg: SV.clamp(SV.median(om), 1.05, 2), P: SV.clamp(SV.median(pp), 0, 1.5) } : EST;
   }
   /** "4,2 km · 18′", met ≈ ervoor als het een schatting is. */
-  SV.kmLabel = (s) => (s.km == null ? "–" : `${s.est ? "≈ " : ""}${SV.fmt(s.km, 1)} km · ${s.minuten}′`);
+  SV.kmLabel = (s) => (s.km == null ? "–" : `${s.est ? "≈ " : ""}${SV.fmt(s.km, 1)} km · ${s.minuten}′${SV.isBao ? " te voet" : ""}`);
   SV.updateGate = () => {
-    const ok = SV.ready();
+    const ok = SV.ready() && !SV.needChoice;
     document.body.classList.toggle("no-origin", !ok);
+    document.body.classList.toggle("choose", !!SV.needChoice);
     if (!ok) SV.renderWelcome();
     return ok;
   };
@@ -177,12 +229,23 @@
     const el = document.getElementById("welcome");
     if (!el) return;
     const o = SV.origin();
+    if (SV.needChoice) {
+      const so = D.niveaus.so.lijsten.map((k) => `<a class="chip pickchip" href="index.html?lijst=${k}">${SV.esc(D.lijsten[k].kort)}</a>`).join("");
+      el.innerHTML = `<h2>Wat zoek je?</h2>
+        <div class="choice">
+          <a class="choicebtn" href="index.html?lijst=bao"><b>Lagere school</b><span>${D.lijsten.bao.scholen.length} lagere scholen in de stad Gent: doorlichting, afstand te voet of met de fiets, net, onderwijsmethode en kleuterschool.</span></a>
+          <div class="choicebtn"><a href="index.html?lijst=${SV.lijstVoor("so")}"><b>Middelbare school</b><span>Middelbare scholen in Gent en omgeving: doorlichting, studieaanbod voor wat je kind graag doet en de fietsroute.</span></a>
+            <div class="chips">Interesse: ${so}</div></div>
+        </div>
+        <p class="muted small">Je kan later altijd wisselen bovenaan de pagina.</p>`;
+      return;
+    }
     const privacy = `<p class="muted small">Je adres wordt alleen in deze browser bewaard. Om het te vinden en de fietsroutes te berekenen, wordt het naar geo.api.vlaanderen.be (adressen), brouter.de (routes) en een OpenStreetMap-dienst (straatnamen) gestuurd.</p>`;
     if (!SV.hasServer) {
       el.innerHTML = `<h2>Start de site via de launcher</h2><p>Open een terminal in de projectmap en voer <code>python launcher.py</code> uit. Zonder de lokale server kunnen de fietsroutes niet berekend worden.</p>`;
     } else if (!o) {
       el.innerHTML = `<h2>Geef eerst je adres in</h2>
-        <p>De ranking houdt rekening met de fietsroute van bij jou thuis naar elke school: de afstand, de reistijd en hoe veilig de route is.
+        <p>De ranking houdt rekening met de ${SV.isBao ? "weg" : "fietsroute"} van bij jou thuis naar elke school: de afstand, de reistijd en hoe veilig de route is.
         Vul daarom eerst rechtsboven je adres in (straat, huisnummer, gemeente) en klik op <b>Bereken</b>.
         De ranking verschijnt meteen, met een geschatte afstand; de echte fietsroutes komen er de eerste keer in 1 à 3 minuten bij.</p>${privacy}`;
     }
@@ -226,7 +289,7 @@
   SV.setOrigin = (o) => { if (o) localStorage.setItem(ORIGIN_KEY, JSON.stringify({ label: o.label, lat: o.lat, lon: o.lon })); else localStorage.removeItem(ORIGIN_KEY); };
 
   // ---------- gewichten
-  const W_KEY = "sv_weights";
+  const W_KEY = SV.isBao ? "sv_weights::bao" : "sv_weights";
   SV.weights = () => {
     let w = {};
     try { w = JSON.parse(localStorage.getItem(W_KEY)) || {}; } catch (e) { /* */ }
@@ -253,9 +316,117 @@
     const ids = SV.shortlist();
     const i = ids.indexOf(id);
     if (i >= 0) { ids.splice(i, 1); SV.saveShortlist(ids); return { ok: true, ids }; }
-    if (ids.length >= SV.SHORTLIST_MAX) return { ok: false, ids, fout: `Je kan hoogstens ${SV.SHORTLIST_MAX} scholen vergelijken.` };
+    if (ids.length >= SV.SHORTLIST_MAX) return { ok: false, ids, fout: `Je kan hoogstens ${SV.SHORTLIST_MAX} scholen vergelijken. Haal er eerst een van de shortlist.` };
     ids.push(id); SV.saveShortlist(ids); return { ok: true, ids };
   };
+
+  // ---------- korte melding onderaan (in plaats van een alert-venster)
+  let toastTimer;
+  SV.toast = (msg) => {
+    const el = document.getElementById("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 4000);
+  };
+
+  /** Balk onderaan het scherm met de scholen op de shortlist. onCompare: functie die de vergelijking opent
+   *  (overzichtspagina); zonder onCompare linkt de knop naar de overzichtspagina (fiche). onChange: na wissen. */
+  SV.renderShortBar = (onCompare, onChange) => {
+    const bar = document.getElementById("shortBar");
+    if (!bar) return;
+    const schools = SV.shortlist().map((id) => SV.L.scholen.find((s) => s.id === id)).filter(Boolean);
+    bar.hidden = !schools.length;
+    document.body.classList.toggle("has-shortbar", schools.length > 0);
+    if (!schools.length) { bar.innerHTML = ""; return; }
+    const n = schools.length, kan = n >= 2;
+    bar.innerHTML = `
+      <span class="sb-n"><b>${n}</b>/${SV.SHORTLIST_MAX}<span class="sb-lbl"> op je shortlist</span></span>
+      <span class="sb-chips">${schools.map((s) => `<span class="sb-chip" title="${SV.esc(s.naam)}">${SV.esc(s.naam)}<button type="button" data-unshort="${SV.esc(s.id)}" aria-label="${SV.esc(s.naam)} van de shortlist halen">×</button></span>`).join("")}</span>
+      ${kan ? (onCompare ? `<button type="button" class="primary" id="sbGo">Vergelijk →</button>`
+        : `<a class="primary btnlink" href="index.html?lijst=${SV.lijstKey}&vergelijk=1">Vergelijk →</a>`)
+        : `<span class="muted small sb-hint">vink nog een school aan om te vergelijken</span>`}`;
+    const go = document.getElementById("sbGo");
+    if (go) go.onclick = onCompare;
+    bar.querySelectorAll("[data-unshort]").forEach((b) => {
+      b.onclick = () => { SV.toggleShortlist(b.dataset.unshort); SV.renderShortBar(onCompare, onChange); onChange && onChange(); };
+    });
+  };
+
+  // ---------- agenda (.ics)
+  const icsEsc = (t) => String(t ?? "").replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\r?\n/g, "\\n");
+  /** Regels van meer dan 75 bytes vouwen (RFC 5545). */
+  const icsFold = (line) => {
+    const enc = new TextEncoder();
+    if (enc.encode(line).length <= 75) return line;
+    const out = [];
+    let cur = "", len = 0;
+    for (const ch of line) {
+      const n = enc.encode(ch).length;
+      if (len + n > (out.length ? 74 : 75)) { out.push(cur); cur = ""; len = 0; }
+      cur += ch; len += n;
+    }
+    out.push(cur);
+    return out.join("\r\n ");
+  };
+  const ymd = (iso) => iso.replace(/-/g, "");
+  const VTZ = ["BEGIN:VTIMEZONE", "TZID:Europe/Brussels",
+    "BEGIN:DAYLIGHT", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "TZNAME:CEST", "DTSTART:19700329T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "END:DAYLIGHT",
+    "BEGIN:STANDARD", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "TZNAME:CET", "DTSTART:19701025T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD",
+    "END:VTIMEZONE"];
+  /** Een .ics-bestand met de gegeven momenten: items = [{ s: school, m: moment }]. Met een uur: een afspraak
+   *  (zonder einduur 2 uur lang); zonder uur: een hele dag. */
+  SV.ics = (items) => {
+    const now = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Woar steek ek mijne klene op schol//NL", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", ...VTZ];
+    items.forEach(({ s, m }) => {
+      const soort = SV.INFO_SOORT[m.soort] || m.soort || "Bezoek";
+      const web = s.website || (s.fiche && s.fiche.website) || "";
+      const t = /^(\d{1,2})\.(\d{2})(?: - (\d{1,2})\.(\d{2}))? uur$/.exec(m.tijd || "");
+      // vaste UID per moment: twee keer importeren (apart en via de shortlist) geeft geen dubbele afspraak
+      let h = 0;
+      for (const ch of `${m.plaats || ""}|${m.soort || ""}`) h = (h * 31 + ch.codePointAt(0)) >>> 0;
+      lines.push("BEGIN:VEVENT", `UID:${s.id}-${ymd(m.datum)}-${h.toString(36)}@schoolvergelijk`, `DTSTAMP:${now}`);
+      if (t) {
+        const sh = +t[1], sm = +t[2];
+        let eh = t[3] != null ? +t[3] : sh + 2, em = t[3] != null ? +t[4] : sm;
+        if (eh * 60 + em <= sh * 60 + sm || eh > 23) { eh = Math.min(sh + 2, 23); em = sh + 2 > 23 ? 59 : sm; }
+        const hm = (h, mi) => `${String(h).padStart(2, "0")}${String(mi).padStart(2, "0")}00`;
+        lines.push(`DTSTART;TZID=Europe/Brussels:${ymd(m.datum)}T${hm(sh, sm)}`, `DTEND;TZID=Europe/Brussels:${ymd(m.datum)}T${hm(eh, em)}`);
+      } else {
+        const [y, mo, d] = m.datum.split("-").map(Number);
+        const nxt = new Date(Date.UTC(y, mo - 1, d + 1)).toISOString().slice(0, 10);
+        lines.push(`DTSTART;VALUE=DATE:${ymd(m.datum)}`, `DTEND;VALUE=DATE:${ymd(nxt)}`);
+      }
+      const desc = [`${soort} van ${s.naam}.`, m.tijd && !t ? `Tijd: ${m.tijd}.` : "", web ? `Website: ${web}` : "",
+        `Bron: ${SV.bronLabel(m.bron)}. Data kunnen wijzigen; kijk ook op de website van de school.`].filter(Boolean).join("\n");
+      lines.push(`SUMMARY:${icsEsc(`${soort} ${s.naam}`)}`, `LOCATION:${icsEsc(m.plaats || s.adres || "")}`, `DESCRIPTION:${icsEsc(desc)}`);
+      if (web) lines.push(`URL:${web.startsWith("http") ? web : "https://" + web}`);
+      lines.push("END:VEVENT");
+    });
+    lines.push("END:VCALENDAR");
+    return lines.map(icsFold).join("\r\n") + "\r\n";
+  };
+  SV.downloadIcs = (items, naam) => {
+    if (!items.length) { SV.toast("Geen bezoekmomenten om in je agenda te zetten."); return; }
+    const url = URL.createObjectURL(new Blob([SV.ics(items)], { type: "text/calendar;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = (naam || "bezoekmomenten").replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() + ".ics";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  // ---------- kleur volgens totaalscore (kaart): één blauwe tint, licht = lager, donker = hoger
+  SV.SCORE_STAPPEN = [
+    { min: 80, bg: "#0e3d7e", ink: "#fff", label: "80 of meer" },
+    { min: 70, bg: "#1b64be", ink: "#fff", label: "70–79" },
+    { min: 60, bg: "#257de0", ink: "#fff", label: "60–69" },
+    { min: 50, bg: "#519ced", ink: "#0b0b0b", label: "50–59" },
+    { min: -1, bg: "#84b9f3", ink: "#0b0b0b", label: "onder 50" },
+  ];
+  SV.scoreStap = (total) => SV.SCORE_STAPPEN.find((x) => (total ?? 0) >= x.min);
 
   // ---------- scores
   SV.gevoelKm = (r, q) => {
@@ -265,8 +436,9 @@
     m += (r.kasseien_m || 0) * D.kas_penalty * q;
     return m / 1000;
   };
-  /** Fietsscore uit een gevoelsafstand in km: ≤ 2,5 km = 100, fiets_max_km of meer = 0. */
-  SV.fietsScore = (g) => (g == null ? null : SV.clamp(((SV.L.fiets_max_km - g) / (SV.L.fiets_max_km - 2.5)) * 100));
+  /** Routescore uit een gevoelsafstand in km: ≤ fiets_ok_km (2,5 km; lager: 0,8 km) = 100, fiets_max_km of meer = 0. */
+  SV.okKm = SV.L.fiets_ok_km ?? 2.5;
+  SV.fietsScore = (g) => (g == null ? null : SV.clamp(((SV.L.fiets_max_km - g) / (SV.L.fiets_max_km - SV.okKm)) * 100));
   SV.derive = (s) => {
     const R = s.verslag.ratings || [];
     s.hasRatings = R.length > 0;
@@ -277,19 +449,29 @@
     s.stemSections = [...new Set(olpR.filter((r) => SV.STEM_SECT.test(r.sectie)).map((r) => r.sectie))];
     s.stemMean = SV.mean(olpR.filter((r) => SV.STEM_SECT.test(r.sectie)).map((r) => r.score));
     const adv = s.verslag.advies;
-    // oude verslagen (zonder schaal) krijgen hieronder de neutrale waarde van de lijst
-    s.sInsp = s.hasRatings ? SV.clamp(((s.inspMean - 1) / 3) * 100 + (adv === "gunstig" ? 8 : adv === "ongunstig" ? -20 : 0)) : null;
-    s.sAanbod = s.aanbod_score;
+    // Verslagen van 2018–2023 (inspectie 2.0, brede doorlichting) hebben geen schaal, maar elke aanbeveling zegt hoe
+    // een kwaliteitsgebied ervoor staat: 'kwaliteit borgen' = 3 (volgens de verwachting), 'ontwikkelkansen benutten'
+    // = 2 (benadert), 'tekorten wegwerken' = 1 (beneden). Het gemiddelde daarvan telt als schaalgemiddelde.
+    const T = s.verslag.telling;
+    const nT = T ? T.borgen + T.kansen + T.tekorten : 0;
+    s.fromAanb = !s.hasRatings && nT >= 3;
+    if (s.fromAanb) s.inspMean = (3 * T.borgen + 2 * T.kansen + T.tekorten) / nT;
+    s.scored = s.hasRatings || s.fromAanb;
+    // nog oudere verslagen (zonder schaal of aanbevelingen) krijgen hieronder de neutrale waarde van de lijst
+    s.sInsp = s.scored ? SV.clamp(((s.inspMean - 1) / 3) * 100 + (adv === "gunstig" ? 8 : adv === "ongunstig" ? -20 : 0)) : null;
+    s.sAanbod = s.aanbod_score ?? null;
     s.tech = /technisch/i.test(s.naam) && SV.lijstKey === "stem";
-    s.old = !s.hasRatings;
+    s.old = !s.scored;
     s.jaar = (s.verslag.datum || "").slice(-4);
   };
   SV.L.scholen.forEach(SV.derive);
   // Neutraal = de mediaan van de scholen mét een nieuw verslag in deze lijst: een school die lang niet
-  // doorgelicht is, scoort dan als een doorsnee school, niet lager. −20 bij een ongunstig advies.
-  SV.neutralInsp = SV.median(SV.L.scholen.filter((s) => s.hasRatings).map((s) => s.sInsp)) ?? 45;
+  // doorgelicht is, scoort dan als een doorsnee school, niet lager. −8 bij een beperkt gunstig advies (gunstig
+  // met tekorten), −20 bij een ongunstig advies.
+  SV.neutralInsp = SV.median(SV.L.scholen.filter((s) => s.scored).map((s) => s.sInsp)) ?? 45;
+  SV.OLD_ADV = { gunstig: 0, gunstig_met_tekorten: -8, ongunstig: -20 };
   SV.L.scholen.forEach((s) => {
-    if (!s.hasRatings) s.sInsp = SV.clamp(SV.neutralInsp + (s.verslag.advies === "ongunstig" ? -20 : 0));
+    if (!s.scored) s.sInsp = SV.clamp(SV.neutralInsp + (SV.OLD_ADV[s.verslag.advies] || 0));
   });
 
   /** Scoort de scholen met de huidige gewichten en het gekozen adres. Zonder berekende route wordt de
@@ -298,23 +480,27 @@
     const tot = SV.COMP.reduce((a, c) => a + w[c.key], 0) || 1;
     const o = SV.origin();
     const f = o ? estFactors(o) : null;
+    const targets = new Set(SV.routeTargets(scholen).map((s) => s.id));
     const list = scholen.map((s) => {
       const r = SV.route(s, 0);
       s.r = r;
       s.est = !r && !!f;
+      s.geenRoute = !targets.has(s.id); // valt buiten de scholen waarvoor een route berekend wordt
       if (r) {
-        s.km = r.km; s.minuten = r.minuten; s.gevoel = SV.gevoelKm(r, w.q);
+        s.km = r.km; s.minuten = SV.minutenVoor(r.km, r.minuten); s.gevoel = SV.gevoelKm(r, w.q);
       } else if (f) {
         s.km = (SV.hav(o.lat, o.lon, s.lat, s.lon) * f.omweg) / 1000;
-        s.minuten = Math.round((s.km / D.fiets_kmu) * 60);
+        s.minuten = SV.minutenVoor(s.km);
         s.gevoel = s.km * (1 + w.q * f.P);
       } else {
         s.km = s.minuten = s.gevoel = null;
       }
       s.sFiets = SV.fietsScore(s.gevoel);
-      const sf = s.sFiets ?? 0;
-      const parts = { insp: (s.sInsp * w.insp) / tot, aanbod: (s.sAanbod * w.aanbod) / tot, fiets: (sf * w.fiets) / tot };
-      return { s, parts, total: parts.insp + parts.aanbod + parts.fiets };
+      const val = { insp: s.sInsp, aanbod: s.sAanbod ?? 0, fiets: s.sFiets ?? 0 };
+      const parts = {};
+      let total = 0;
+      SV.COMP.forEach((c) => { parts[c.key] = (val[c.key] * w[c.key]) / tot; total += parts[c.key]; });
+      return { s, parts, total };
     }).sort((a, b) => b.total - a.total);
     list.forEach((x, i) => { x.s.rank = i + 1; x.s.total = x.total; x.s.parts = x.parts; });
     return list;
@@ -326,16 +512,22 @@
     const o = SV.origin();
     const tab = new URLSearchParams(location.search).get("tab");
     const tabQ = tab ? `&tab=${encodeURIComponent(tab)}` : "";
-    const tabs = Object.entries(D.lijsten).map(([k, L]) =>
-      `<a class="tab${active === k ? " on" : ""}" href="index.html?lijst=${k}${tabQ}">${SV.esc(L.titel)}</a>`).join("");
+    // bovenaan: lagere of middelbare school; voor de middelbare school daaronder de interesses
+    const niveaus = Object.entries(D.niveaus).sort(([a], [b]) => (a === "bao" ? -1 : b === "bao" ? 1 : 0)).map(([n, N]) =>
+      `<a class="niv${!SV.needChoice && SV.niveau === n ? " on" : ""}" href="index.html?lijst=${SV.niveau === n ? active : SV.lijstVoor(n)}">${SV.esc(N.titel)}</a>`).join("");
+    const tabs = SV.needChoice || SV.isBao ? "" : `<span class="tabs-lbl muted small">Interesse:</span>` + D.niveaus.so.lijsten.map((k) =>
+      `<a class="tab${active === k ? " on" : ""}" href="index.html?lijst=${k}${tabQ}" title="${SV.esc(D.lijsten[k].titel)}">${SV.esc(D.lijsten[k].kort)}</a>`).join("");
+    const tagline = SV.needChoice ? "lagere en middelbare scholen in Gent vergelijken"
+      : SV.isBao ? "lagere scholen in Gent vergelijken" : "middelbare scholen in Gent en omgeving vergelijken";
     el.innerHTML = `
       <div class="top">
         <div>
           <h1 class="sitename">Woar stéék ek mijne klêne op schol</h1>
-          <div class="tagline muted small">Gents voor: waar doe ik mijn kind op school? · middelbare scholen in Gent en omgeving vergelijken</div>
-          <nav class="tabs">${tabs}</nav>
+          <div class="tagline muted small">Gents voor: waar doe ik mijn kind op school? · ${tagline}</div>
+          <nav class="niveaus" aria-label="Soort school">${niveaus}</nav>
+          ${tabs ? `<nav class="tabs" aria-label="Interesse">${tabs}</nav>` : ""}
         </div>
-        <div class="addr">
+        <div class="addr${o ? " has-o" : ""}">
           <label for="addrIn">Vertrekadres</label>
           <div class="addr-row">
             <input id="addrIn" list="addrList" autocomplete="off" placeholder="Straat nr, gemeente" value="${SV.esc(o ? o.label : "")}">
@@ -393,34 +585,62 @@
       if (SV.computing && p) prog.firstElementChild.style.width = (p.n ? Math.round((p.done / p.n) * 100) : 0) + "%";
     }
     if (!o) { status.innerHTML = "<b>Geef je adres in om te starten.</b>"; return; }
+    if (SV.needChoice) { // nog geen lijst gekozen: geen routes om te tellen
+      status.innerHTML = `Vertrekadres <b>${SV.esc(o.label)}</b> · <a href="#" id="addrReset">adres wissen</a>`;
+      document.getElementById("addrReset").onclick = (e) => { e.preventDefault(); SV.setOrigin(null); SV._onOriginChange && SV._onOriginChange("origin"); };
+      return;
+    }
+    if (SV.computing && p && p.wait) {
+      status.innerHTML = `Routeserver even druk: ${p.wait} ${p.wait === 1 ? "route wordt" : "routes worden"} zo meteen opnieuw geprobeerd… · afstanden met ≈ zijn nog een schatting`;
+      return;
+    }
     if (SV.computing && p) {
-      status.innerHTML = `Fietsroutes berekenen vanaf <b>${SV.esc(o.label)}</b>… ${p.done}/${p.n} · afstanden met ≈ zijn nog een schatting`;
+      status.innerHTML = `${SV.isBao ? "Routes" : "Fietsroutes"} berekenen vanaf <b>${SV.esc(o.label)}</b>… ${p.done}/${p.n} · afstanden met ≈ zijn nog een schatting`;
       return;
     }
     const missing = SV.hasServer ? SV.missingRoutes(SV.L.scholen).length : 0;
-    status.innerHTML = `Routes vanaf <b>${SV.esc(o.label)}</b>`
+    status.innerHTML = `<span class="pin-ico" aria-hidden="true">📍</span>Routes vanaf <b>${SV.esc(o.label)}</b>`
       + (missing ? ` · ${missing} ${missing === 1 ? "route" : "routes"} niet berekend (≈ = schatting) · <a href="#" id="addrRetry">opnieuw proberen</a>` : "")
-      + ` · <a href="#" id="addrReset">adres wissen</a>`;
+      + `<span class="addr-edit-w"> · <a href="#" class="addr-edit">wijzig</a></span> · <a href="#" id="addrReset">adres wissen</a>`;
     const rs = document.getElementById("addrReset");
     if (rs) rs.onclick = (e) => { e.preventDefault(); SV.setOrigin(null); SV._onOriginChange && SV._onOriginChange("origin"); };
     const rt = document.getElementById("addrRetry");
     if (rt) rt.onclick = (e) => { e.preventDefault(); SV.ensureRoutes(); };
+    // gsm: het adresvak is ingeklapt tot deze statusregel; "wijzig" klapt het open
+    const ed = status.querySelector(".addr-edit");
+    if (ed) ed.onclick = (e) => {
+      e.preventDefault();
+      const box = status.closest(".addr");
+      box.classList.toggle("open");
+      if (box.classList.contains("open")) document.getElementById("addrIn").focus();
+    };
   };
   /** Berekent ontbrekende routes voor de huidige lijst op de achtergrond. Na elke route wordt SV.onRoute(s)
    *  aangeroepen (als de pagina die zet), op het einde onDone("routes"). Loopt er al een berekening, dan
    *  wordt enkel de callback vervangen; na afloop wordt opnieuw gecontroleerd (bv. als het adres wijzigde). */
   SV.ensureRoutes = async (onDone) => {
     if (onDone) SV._onDone = onDone;
+    if (SV.needChoice) return; // nog geen lijst gekozen
     if (SV.computing) { SV.renderStatus(); return; }
-    let ran = false;
-    for (let pass = 0; pass < 3; pass++) {
-      const missing = SV.missingRoutes(SV.L.scholen);
+    let ran = false, errors = 0;
+    // Een mislukte route is bijna altijd een drukke routeserver: niet meteen opnieuw proberen, maar even wachten.
+    const PAUSE = [0, 6000, 20000, 45000];
+    for (let pass = 0; pass < PAUSE.length; pass++) {
+      let missing = SV.missingRoutes(SV.L.scholen);
       if (!SV.origin() || !missing.length || !SV.hasServer) break;
+      if (errors && PAUSE[pass]) {
+        SV.computing = true;
+        SV.progress = { done: 0, n: missing.length, wait: missing.length };
+        SV.renderStatus();
+        await new Promise((r) => setTimeout(r, PAUSE[pass]));
+        missing = SV.missingRoutes(SV.L.scholen);   // het adres kan intussen veranderd zijn
+        if (!SV.origin() || !missing.length) { SV.computing = false; break; }
+      }
       ran = true;
       SV.computing = true;
       SV.progress = { done: 0, n: missing.length };
       SV.renderStatus();
-      await SV.computeAll(SV.L.scholen, (d, n, s) => {
+      errors = await SV.computeAll(SV.L.scholen, (d, n, s) => {
         SV.progress = { done: d, n };
         SV.renderStatus();
         if (s && SV.onRoute) SV.onRoute(s);

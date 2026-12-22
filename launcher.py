@@ -36,10 +36,12 @@ WEB = os.path.join(ROOT, "web")
 sys.path.insert(0, ROOT)
 import admin as A  # noqa: E402
 import build_data as B  # noqa: E402
+import refresh as R  # noqa: E402
 
 STATS = A.Stats(os.path.join(ROOT, "data", "stats.json"))
 SITE = A.SiteData(os.path.join(WEB, "data.js"))
 LOGIN = A.Login()
+REFRESH = R.Refresher(ROOT, os.path.join(ROOT, "data"), os.path.join(WEB, "data.js"))
 PAGES = {"/": "index", "/index.html": "index", "/school.html": "school"}
 ID_RE = re.compile(r"^[a-z0-9_-]{1,40}$")
 CACHE_DAYS = 7.0  # door main() gezet; voor de beheerpagina
@@ -181,6 +183,27 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store" if private else "no-cache")
         super().end_headers()
 
+    def _versioned_page(self, path):
+        """Een pagina met ?v=<wijzigingstijd> achter de eigen scripts en het stijlblad: na een nieuwe versie of
+        nieuwe data vraagt de browser (en Cloudflare) zo zeker het nieuwe bestand op, nooit een oude kopie."""
+        file = self.translate_path(path)
+        if os.path.isdir(file):
+            file = os.path.join(file, "index.html")
+        try:
+            with open(file, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            return None
+        root = os.path.dirname(file)
+
+        def stamp(m):
+            try:
+                return f'{m.group(1)}="{m.group(2)}?v={int(os.path.getmtime(os.path.join(root, m.group(2))))}"'
+            except OSError:
+                return m.group(0)
+
+        return re.sub(r'\b(src|href)="([\w-]+\.(?:js|css))"', stamp, text)
+
     def _html(self, text, status=200, headers=None):
         body = text.encode("utf-8")
         self.send_response(status)
@@ -225,7 +248,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._html(A.login_html())
         q = urllib.parse.parse_qs(u.query)
         period = (q.get("periode") or ["30"])[0]
-        return self._html(A.stats_html(STATS.snapshot(), period, SITE.get(), server_info()))
+        return self._html(A.stats_html(STATS.snapshot(), period, SITE.get(), server_info(), REFRESH.status()))
 
     def do_POST(self):
         u = urllib.parse.urlparse(self.path)
@@ -238,6 +261,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._redirect("/admin", {"Set-Cookie": f"{A.COOKIE}=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0"})
         if not A.ADMIN_PASSWORD:
             return self._html(A.login_html("Beheer staat uit: er is geen wachtwoord ingesteld.", form=False), 503)
+        actie = (form.get("actie") or [""])[0]
+        if actie in ("verversen", "planning"):
+            # alleen met een geldige sessie; de cookie is SameSite=Strict, dus een andere site kan dit niet sturen
+            if not LOGIN.session_ok(self.headers.get("Cookie", "")):
+                return self._redirect("/admin")
+            if actie == "verversen":
+                REFRESH.start("met de hand")
+            else:
+                try:
+                    REFRESH.set_auto(int((form.get("dagen") or [""])[0]))
+                except ValueError:
+                    pass
+            return self._redirect("/admin#schooldata")
         result, token = LOGIN.try_login(self._client_ip(), (form.get("password") or [""])[0])
         if result == "blocked":
             print("admin: inlogpoging geweigerd (te veel foute pogingen)", flush=True)
@@ -269,6 +305,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._admin_get(u)
         if not u.path.startswith("/api/"):
             self._count_page(u)
+            if u.path == "/" or u.path.endswith(".html"):
+                page = self._versioned_page(u.path)
+                if page is not None:
+                    return self._html(page)
             return super().do_GET()
         if len(u.query) > MAX_QUERY:
             return self._json({"fout": "Aanvraag te lang"}, 400)
@@ -338,6 +378,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 STATS.route("cache" if cached else "nieuw", None if cached else (time.monotonic() - t0) * 1000)
                 return self._json(r)
             return self._json({"fout": "onbekend"}, 404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return  # de bezoeker gaf het op of ging naar een andere pagina; de route staat wel al in de cache
         except Exception as e:
             log_error(u.path, e)
             STATS.bump("api_fout")
@@ -387,6 +429,7 @@ def main():
     CACHE_DAYS = args.cache_days
     if args.cache_days > 0:
         start_cache_pruner(args.cache_days)
+    REFRESH.start_scheduler()
     print("Beheerpagina: " + (url.replace("/index.html", "/admin") if A.ADMIN_PASSWORD
                               else "uit (geen SCHOOLVERGELIJK_ADMIN_PASSWORD ingesteld)"))
     if not args.no_browser:

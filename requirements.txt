@@ -1,3 +1,6 @@
-# De site zelf (launcher.py, build_data.py) gebruikt alleen de standaardbibliotheek.
+# De site zelf (launcher.py) gebruikt alleen de standaardbibliotheek.
+# build_data.py: pypdf leest de scoretabellen van de doorlichtingsverslagen van 2018-2023 (zonder pypdf
+# worden de scores van een vorige build hergebruikt).
+pypdf>=4.0
 # Voor het uploaden naar de Pi (deploy/deploy_schoolvergelijk.py):
 paramiko>=3.0.0

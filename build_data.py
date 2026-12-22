@@ -8,12 +8,18 @@ Bronnen:
 - brouter.de (OpenStreetMap): fietsroutes met wegkenmerken per stuk
 - Overpass API (OpenStreetMap): straatnamen langs de route
 
-Gebruik:  python build_data.py          (cache in data/cache wordt hergebruikt)
-          python build_data.py --fresh  (alles opnieuw downloaden)
+Gebruik:  python build_data.py            (cache in data/cache wordt hergebruikt)
+          python build_data.py --refresh  (verversen: wat kan veranderen opnieuw ophalen, zie REFRESH)
+          python build_data.py --fresh    (alles opnieuw downloaden)
 Vereist: pdftotext (zit bij Git for Windows: C:/Program Files/Git/mingw64/bin).
+Aanbevolen: pypdf (pip install pypdf), om de scores uit de samenvattende tabellen van de verslagen van 2018–2023 te
+lezen. Zonder pypdf (de lichte versie, bv. op de Pi) worden die scores overgenomen uit de bestaande web/fiche.
 """
+import csv
 import datetime
+import glob
 import html
+import io
 import json
 import math
 import os
@@ -30,6 +36,11 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 CACHE = os.path.join(ROOT, "data", "cache")
 OUT = os.path.join(ROOT, "web", "data.js")
 FRESH = "--fresh" in sys.argv
+# --refresh haalt opnieuw op wat kan veranderen (lijst met verslagen, studieaanbod, campussen, infomomenten),
+# maar niet wat vastligt: een verslag-PDF verandert niet meer, een adres verhuist niet. Lukt een download
+# niet, dan wordt de vorige versie uit de cache gebruikt, zodat één onbereikbare schoolsite niets breekt.
+REFRESH = "--refresh" in sys.argv
+STABLE_CACHE = ("pdf/", "geo/")
 # Sommige onderwijssites sturen een onvolledige certificaatketen mee. Voor het ophalen van de schooldata
 # proberen we dan opnieuw zonder controle; launcher.py zet dit uit voor de live aanvragen van bezoekers.
 ALLOW_INSECURE_SSL = True
@@ -49,16 +60,37 @@ PDF_URL = "https://prod.onderwijsinspectie.cloud/ords/f?p=INSP_PUBLIEK:VERSLAGEN
 OK_INFO = "https://www.onderwijskiezer.be/v2/secundair/sec_scholen_infomomenten.php?submit=zoeken"
 OK_INFO_PAGINA = "https://www.onderwijskiezer.be/v2/secundair/sec_scholen_infomomenten.php"
 GEO = "https://geo.api.vlaanderen.be/geolocation/v4/Location?q={}&c=1"
-BROUTER = "https://brouter.de/brouter?lonlats={}&profile=trekking&alternativeidx=0&format=geojson"
+# Routeservers, in volgorde. Met SCHOOLVERGELIJK_BROUTER (bv. http://127.0.0.1:17777/brouter, een eigen BRouter
+# op de Pi) komt die eerst; brouter.de blijft de reserve als de eigen server niet antwoordt.
+BROUTER_PUBLIC = "https://brouter.de/brouter"
+BROUTER_URLS = [u.strip().rstrip("/") for u in os.environ.get("SCHOOLVERGELIJK_BROUTER", "").split(",") if u.strip()] + [BROUTER_PUBLIC]
+BROUTER_QUERY = "?lonlats={}&profile=trekking&alternativeidx=0&format=geojson"
 OVERPASS = ["https://overpass.private.coffee/api/interpreter", "https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
             "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+# Officiële lijsten van alle scholen (CSV-export van Onderwijsaanbod): hs = hoofdstructuur (311 = voltijds gewoon
+# secundair, 211 = gewoon lager, 111 = gewoon kleuter), om = onderwijsmethode.
+OA_CSV = "https://data-onderwijs.vlaanderen.be/onderwijsaanbod/csv.ashx?{}"
+GENT_LAMBERT = (104560, 193940)   # Korenmarkt in Lambert 72, de coördinaten in die CSV's
+SO_STRAAL_M = 16000               # secundaire scholen voor de automatische interesselijsten
+BAO_POSTCODES = range(9000, 9053)  # lagere scholen: enkel de stad Gent
+METHODES = {"01": "Dalton", "02": "Freinet", "03": "Montessori", "04": "Steiner", "05": "Leefschool",
+            "06": "Ervaringsgericht onderwijs", "07": "Jenaplan", "08": "Spelend leren", "09": "Andere methode", "10": "GOVA"}
+WANDEL_KMU = 4.5                  # wandeltempo met een kind, voor de lagere school
+AANMELDEN_BAO = "https://www.kieseenschoolregiogent.be/"
+AANMELDEN_BAO_INFO = "https://stad.gent/nl/onderwijs-kinderopvang/basisonderwijs/aanmelden-en-inschrijven"
+FICHE_DIR = os.path.join(ROOT, "web", "fiche")   # zware details per school, enkel geladen op de fiche
+FORMAAT = 2                        # verhogen als de structuur van data.js wijzigt (de deployer kijkt ernaar)
 
 # ------------------------------------------------------------------ scholenlijsten
 # 'campus' = adres waarvoor de fietsroute in de ranking geldt; 'verslag' = id van het recentste doorlichtingsverslag.
 LIJSTEN = {
     "stem": {
         "titel": "STEM A-stroom",
-        "uitleg": "Scholen met een wiskunde-/wetenschapsaanbod in Gent en omgeving. De meeste hebben uitsluitend A-stroom in de eerste graad; EDUGO De Toren en EDUGO Lochristi hebben ook een B-stroom.",
+        "kort": "STEM",
+        "aanbod_uitleg": "<b>STEM-aanbod</b>: punten voor Wetenschappen-wiskunde, de andere wiskunderichtingen, Natuurwetenschappen, 2A STEM-wetenschappen "
+                         "en technologische of biotechnologische STEM-richtingen (Onderwijsaanbod Vlaanderen).",
+        "uitleg": "Scholen met een wiskunde-/wetenschapsaanbod in Gent en omgeving. De meeste hebben uitsluitend A-stroom in de eerste graad; "
+                  "enkele hebben ook een B-stroom of geen eigen eerste graad (zie de filters).",
         "aanbod_label": "STEM-aanbod",
         "fiets_max_km": 20,
         "scholen": [
@@ -93,10 +125,25 @@ LIJSTEN = {
             dict(id="lochristi", naam="EDUGO campus Lochristi", nummers=[127704], campus="Dorp-Oost 32, 9080 Lochristi", net="Katholiek", verslag=24724,
                  campussen=["Dorp-Oost 32, 9080 Lochristi"],
                  fiche_extra={"telefoon": "09 355 89 46", "e-mail": "info.lochristi@edugo.be", "website": "www.edugo.be"}),
+            # toegevoegd na een controle tegen de officiële lijsten van Onderwijsaanbod (december 2026)
+            dict(id="sfimelle", naam="Sint-Franciscusinstituut Melle", nummers=[37614], campus="Tuinstraat 105, 9090 Merelbeke-Melle", net="Katholiek", verslag=26254),
+            dict(id="dalton", naam="GO! Dalton Gent campus LEF", nummers=[43299], campus="Kortrijksesteenweg 12, 9000 Gent", net="GO!", verslag=24146),
+            dict(id="erasmusdeinze", naam="GO! Erasmusatheneum Deinze", nummers=[127985], campus="Peter Benoitlaan 10, 9800 Deinze", net="GO!", verslag=11634,
+                 campussen=["Peter Benoitlaan 10, 9800 Deinze", "Volhardingslaan 11, 9800 Deinze"]),
+            dict(id="merelbeke", naam="GO! atheneum Merelbeke", nummers=[37655], campus="Gaversesteenweg 195, 9820 Merelbeke-Melle", net="GO!", verslag=21120),
+            dict(id="kompas", naam="GO! atheneum Campus Kompas Wetteren", nummers=[43802], campus="Noordlaan 10, 9230 Wetteren", net="GO!", verslag=28915,
+                 info_urls=["https://www.campuskompas.be/secundaironderwijs/"]),
+            dict(id="lutgardis", naam="Instituut Sint-Lutgardis Lievegem", nummers=[47209], campus="Dreef 47, 9930 Lievegem", net="Katholiek", verslag=15694,
+                 info_urls=["https://www.svsl.be/middenschool/", "https://svsl.be/bovenbouw/"]),
+            dict(id="theresia", naam="Leiepoort campus Sint-Theresia Deinze", nummers=[36228], campus="Gentpoortstraat 37, 9800 Deinze", net="Katholiek", verslag=30877),
+            dict(id="mariagaard", naam="Mariagaard Wetteren", nummers=[38422], campus="Oosterzelesteenweg 80, 9230 Wetteren", net="Katholiek", verslag=9686),
         ],
     },
     "iw": {
         "titel": "Industriële wetenschappen",
+        "kort": "Technologie (IW)",
+        "aanbod_uitleg": "<b>IW-aanbod</b>: 60 punten voor Technologische wetenschappen, plus punten voor 2A STEM-wetenschappen/-technieken en verwante richtingen "
+                         "(elektromechanica, industriële ICT, informatica, biotechnologie) (Onderwijsaanbod Vlaanderen).",
         "uitleg": "Scholen die 'Technologische wetenschappen' aanbieden (de opvolger van 'Industriële wetenschappen' sinds de modernisering), in Gent en omgeving. "
                   "Ook scholen met een B-stroom staan erbij; de kolom 1ste graad toont dat.",
         "aanbod_label": "IW-aanbod",
@@ -121,6 +168,7 @@ LIJSTEN = {
                  info_urls=["https://campusdetandem.be/inschrijven"]),
             dict(id="iw-richtpunt", naam="Richtpunt campus Eeklo", nummers=[36467], campus="Roze 131, 9900 Eeklo", net="Provinciaal", verslag=16414,
                  info_urls=["https://richtpunt.be/eeklo/inschrijven/", "https://www.eeklo.be/aanmelden"]),
+            dict(id="iw-vlot", naam="VLOT! Lokeren", nummers=[37499], campus="Prosper Thuysbaertlaan 1, 9160 Lokeren", net="Katholiek", verslag=19161),
         ],
     },
 }
@@ -135,7 +183,7 @@ CRITERIA = [
     "Onderwijs en begeleiding op", "Werving en personeelsinzet", "Professionalisering",
     "Aanvangsbegeleiding", "Interne samenwerking", "Positieve en inclusieve cultuur",
     "Leerlingenevaluatie", "Leereffecten", "Rapportering", "Oriëntering", "Personeelsbeleid",
-    "Loopbaanbegeleiding", "Duaal leren",
+    "Loopbaanbegeleiding", "Duaal leren", "Studiebekrachtiging en oriëntering",
 ]
 CRIT_LABEL = {"Leer- en ontwikkelingsgerichte": "Leer- en ontwikkelingsgerichte didactiek",
               "Onderwijs en begeleiding op": "Onderwijs en begeleiding op maat"}
@@ -146,31 +194,44 @@ def log(*a):
     print(*a, flush=True)
 
 
-def fetch(url, cache_name=None, binary=False, tries=3, data=None):
+def fetch(url, cache_name=None, binary=False, tries=3, data=None, pause=0.4, timeout=90, check=None):
+    """Downloaden met cache. 'check' (tekst → bool) weigert een antwoord dat wel lukte maar een foutmelding is:
+    dan wordt opnieuw geprobeerd, en zo'n antwoord komt nooit in de cache (een goede vorige versie blijft staan)."""
     path = os.path.join(CACHE, cache_name) if cache_name else None
-    if path and os.path.exists(path) and not FRESH:
-        with open(path, "rb") as f:
-            raw = f.read()
-        return raw if binary else raw.decode("utf-8-sig")
+    reuse = not FRESH and not (REFRESH and not cache_name.startswith(STABLE_CACHE)) if path else False
+    if path and os.path.exists(path) and reuse:
+        return read_cached(path, binary)
     for attempt in range(tries):
         try:
             req = urllib.request.Request(url, data=data, headers={"User-Agent": "schoolvergelijk/1.0"})
             try:
-                raw = urllib.request.urlopen(req, timeout=90).read()
+                raw = urllib.request.urlopen(req, timeout=timeout).read()
             except Exception as e:
                 if not ALLOW_INSECURE_SSL or ("CERTIFICATE" not in str(e) and not isinstance(e, ssl.SSLError)):
                     raise
-                raw = urllib.request.urlopen(req, timeout=90, context=ssl._create_unverified_context()).read()
+                raw = urllib.request.urlopen(req, timeout=timeout, context=ssl._create_unverified_context()).read()
+            if check and not check(raw.decode("utf-8-sig", "replace")):
+                raise ValueError("antwoord is een foutmelding")
             break
-        except Exception:
+        except Exception as e:
             if attempt == tries - 1:
+                if path and os.path.exists(path):
+                    log(f"   ! {urllib.parse.urlparse(url).netloc} niet bereikbaar ({type(e).__name__}), vorige versie gebruikt")
+                    return read_cached(path, binary)
                 raise
             time.sleep(3 + attempt * 5)
     if path:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(raw)
-    time.sleep(0.4)
+    if pause:
+        time.sleep(pause)   # beleefd voor gratis diensten
+    return raw if binary else raw.decode("utf-8-sig")
+
+
+def read_cached(path, binary):
+    with open(path, "rb") as f:
+        raw = f.read()
     return raw if binary else raw.decode("utf-8-sig")
 
 
@@ -189,9 +250,49 @@ def pdftotext_bin():
 
 
 def geocode(query):
-    js = json.loads(fetch(GEO.format(urllib.parse.quote(query)), f"geo/{slug(query)}.json"))
-    loc = js["LocationResult"][0]["Location"]
-    return round(loc["Lat_WGS84"], 6), round(loc["Lon_WGS84"], 6)
+    # het onderwijsregister schrijft busnummers soms als "1_A"; de adresdienst kent dan "1A" of alleen "1"
+    tries = [query, re.sub(r"(\d+)_([A-Za-z0-9]+)", r"\1\2", query), re.sub(r"(\d+)_[A-Za-z0-9]*", r"\1", query)]
+    for q in dict.fromkeys(tries):
+        js = json.loads(fetch(GEO.format(urllib.parse.quote(q)), f"geo/{slug(q)}.json"))
+        if js.get("LocationResult"):
+            loc = js["LocationResult"][0]["Location"]
+            return round(loc["Lat_WGS84"], 6), round(loc["Lon_WGS84"], 6)
+    raise ValueError(f"adres niet gevonden: {query}")
+
+
+def lambert72_wgs84(x, y):
+    """Lambert 72 (de coördinaten in het scholenregister) naar breedte/lengte. Op adressen in Gent nagemeten
+    tegen geo.api.vlaanderen.be: ongeveer 1 m verschil. Enkel als terugval als de adresdienst een adres niet kent."""
+    n, F, fudge, e, a, x0, y0, theta0 = 0.77164219, 1.81329763, 0.00014204, 0.08199189, 6378388, 149910, 5400150, 0.07604294
+    xr, yr = x0 - x, y0 - y
+    rho, theta = math.hypot(xr, yr), math.atan(xr / -yr)
+    lat = 0.0
+    for _ in range(6):
+        lat = 2 * math.atan((F * a / rho) ** (1 / n) * ((1 + e * math.sin(lat)) / (1 - e * math.sin(lat))) ** (e / 2)) - math.pi / 2
+    return round(math.degrees(lat), 6), round(math.degrees(theta0 + (theta + fudge) / n), 6)
+
+
+def csv_coords(rows):
+    """adres (kleine letters) → (lat, lon) uit de Lambert-coördinaten van CSV-rijen."""
+    out = {}
+    for r in rows:
+        try:
+            out[r["adres"].strip().lower()] = lambert72_wgs84(float(r["lx"]), float(r["ly"]))
+        except (KeyError, ValueError, ZeroDivisionError):
+            pass
+    return out
+
+
+def locate(adres, coords=None):
+    """Coördinaten van een adres: de adresdienst, anders de coördinaten uit het register (als die er zijn)."""
+    try:
+        return geocode(adres)
+    except ValueError:
+        loc = (coords or {}).get(adres.lower())
+        if not loc:
+            raise
+        log(f"   . {adres}: niet bij de adresdienst, coördinaten uit het scholenregister gebruikt")
+        return loc
 
 
 def haversine(lat1, lon1, lat2, lon2):
@@ -220,6 +321,15 @@ BULLETS = "[\uf0a1\uf0b7\uf0a7•]"
 PAGE_FOOT = re.compile(r"\n?[^\n]*Doorlichting schooljaar[^\n]*\n[^\n]*\n|\n\s*\d+/\d+\s*\n")
 
 
+NIVEAU_START = re.compile(r"(?:BENEDEN|BENADERT|VOLGENS|OVERSTIJGT)(?: DE)?(?: VERWACHTING)?|(?:DE )?VERWACHTING")
+CRIT_START = re.compile("|".join(re.escape(c) for c in sorted(CRITERIA, key=len, reverse=True)))
+
+
+def CRIT_PREFIX(x):
+    """Is x het begin van een criteriumnaam (een stuk van een naam die over meerdere regels loopt)?"""
+    return len(x) >= 4 and any(c.startswith(x) for c in CRITERIA)
+
+
 def parse_report(text):
     t = text
     info = {}
@@ -231,10 +341,22 @@ def parse_report(text):
         m = re.search(r"doorlichtingsbezoek\s+(\d\d-\d\d-\d{4})", t) or re.search(r"(\d\d[-/]\d\d[-/]20\d\d)", t)
         info["datum"] = m.group(1).replace("-", "/") if m else None
         info["periode"] = None
-    m = re.search(r"(ONGUNSTIG ADVIES|GUNSTIG ADVIES)([^.]*)", t)
+    m = re.search(r"(ONGUNSTIG\s+ADVIES|GUNSTIG\s+ADVIES)([^.]*)", t)
     raw = re.sub(r"\s+", " ", (m.group(1) + m.group(2))) if m else ""
     info["advies"] = ("ongunstig" if raw.startswith("ONGUNSTIG") else
                       "gunstig_met_tekorten" if "engageren" in raw else "gunstig" if raw else None)
+    if not raw:
+        # oudste formaat (doorlichtingsronde 3): "De onderwijsinspectie formuleert een gunstig advies voor ...",
+        # soms per erkenningsvoorwaarde; het strengste telt
+        soorten = {re.sub(r"\s+", " ", x).lower() for x in re.findall(r"formuleert\s+een\s+(ongunstig|beperkt\s+gunstig|gunstig)\s+advies", t)}
+        # ronde 3 (2011-2018): "... is het advies (voor ...):" met daaronder het oordeel in hoofdletters, soms per
+        # onderdeel (kleuter/lager, onderwijsdoelstellingen/overige); en "advies: ERKENNING" na een voorlopige erkenning
+        for m in re.finditer(r"is\s+het\s+advies", t):
+            for x in re.findall(r"^\s*(BEPERKT\s+GUNSTIG|ONGUNSTIG|GUNSTIG|GEEN\s+ERKENNING|ERKENNING)\s*$", t[m.end():m.end() + 700], re.M):
+                x = re.sub(r"\s+", " ", x).lower()
+                soorten.add({"erkenning": "gunstig", "geen erkenning": "ongunstig"}.get(x, x))
+        info["advies"] = ("ongunstig" if "ongunstig" in soorten else "gunstig_met_tekorten" if "beperkt gunstig" in soorten
+                          else "gunstig" if soorten else None)
     m = re.search(r"(De onderwijsinspectie formuleert over de verdere erkenning[^.]*\.)", t)
     info["advies_tekst"] = clean(m.group(1)) if m else None
     m = re.search(r"Uitspraak over de leerlingenbegeleiding:\s*(\w+)", t)
@@ -248,7 +370,8 @@ def parse_report(text):
 
     # regelgeving (hoofdstuk 5)
     inbreuken = []
-    m = re.search(r"\n\s*5\s+Respecteert de school de regelgeving\?\s*\n(.*?)\n\s*6\s+Samenvatting", t, re.S)
+    # hoofdstuk 5 in de nieuwe verslagen, hoofdstuk 6 in die van 2018–2023 (soms in hoofdletters)
+    m = re.search(r"\n\s*[56]\s+Respecteert de school de regelgeving\?\s*\n(.*?)\n\s*[67]\s+Samenvatting", t, re.S | re.I)
     if m:
         body = PAGE_FOOT.sub("\n", m.group(1))
         for item in re.split(BULLETS, body)[1:]:
@@ -271,7 +394,8 @@ def parse_report(text):
 
     for ln in t.split("\n"):
         s = ln.rstrip()
-        if re.match(r"^\s*(Doorlichting schooljaar|so - )|^\s*\d+/\d+\s*$", s):
+        # paginakop ("Doorlichting schooljaar ...", "so - <school>", "bao - <school>") en paginanummer
+        if re.match(r"^\s*(Doorlichting schooljaar|(so|bao|ko|lo|bso|buo|buso|bubao|sec)\s+-\s)|^\s*\d+/\d+\s*$", s):
             continue
         m = re.match(r"^\s*(\d)\s{1,3}([A-Z][^-]{5,})$", s)
         if m and "-----" not in s:
@@ -292,15 +416,22 @@ def parse_report(text):
             cur = new_block()
             blocks.append(cur)
             continue
+        s = s.replace("\f", "")
         if not s.strip():
             continue
         lead = len(s) - len(s.lstrip())
-        if lead >= 28:
-            cur["body"].append(s.strip())
-            continue
         parts = re.split(r"\s{2,}", s.strip(), maxsplit=1)
         left, right = parts[0], (parts[1] if len(parts) > 1 else "")
-        if re.fullmatch(r"[A-Z ]+", left) and re.search(r"VERWACHTING|BENEDEN|BENADERT|VOLGENS|OVERSTIJGT", left):
+        # een niveau-label of criteriumnaam staat soms met maar één spatie tegen de tekst ("BENEDEN DE bottom up",
+        # "Leereffecten De leerprestaties ...")
+        m = NIVEAU_START.match(left) or CRIT_START.match(left)
+        if m and m.end() < len(left) and left[m.end()] == " ":
+            left, right = left[:m.end()], (left[m.end():].strip() + (" " + right if right else "")).strip()
+        if lead >= 28 and not (right and len(left) <= 25 and CRIT_PREFIX(left)):
+            # een criteriumnaam kan rechts uitgelijnd ver inspringen ("Leer- en" boven "ontwikkelingsgerichte")
+            cur["body"].append(s.strip())
+            continue
+        if NIVEAU_START.fullmatch(left):
             cur["up"].append(left)
             joined = " ".join(cur["up"])
             if "VERWACHTING" in joined:
@@ -337,23 +468,326 @@ def parse_report(text):
             item = re.sub(r"\s*\d+/\d+\s*$", "", item).rstrip(".") + "."
             if len(item) > 15:
                 aanb.append(item.replace("..", "."))
-    info["aanbevelingen"] = aanb[:10]
+    info["aanbevelingen"] = aanb
     return info
+
+
+AANB_SOORT = ((re.compile(r"^De kwaliteit borgen", re.I), "borgen"),
+              (re.compile(r"^De ontwikkelkansen benutten", re.I), "kansen"),
+              (re.compile(r"^(De|De resterende( structurele)?) tekorten", re.I), "tekorten"))
+
+
+def aanbeveling_telling(aanb):
+    """Telt de aanbevelingen per soort. Verslagen van inspectie 2.0 en de brede doorlichting (2018–2023) hebben
+    geen schaalscores, maar elke aanbeveling zegt wel hoe een kwaliteitsgebied ervoor staat: 'kwaliteit borgen'
+    (volgens de verwachting), 'ontwikkelkansen benutten' (benadert de verwachting) of 'tekorten wegwerken'
+    (beneden de verwachting). Geeft None als er geen zo'n aanbevelingen zijn."""
+    t = {"borgen": 0, "kansen": 0, "tekorten": 0}
+    for x in aanb or []:
+        for rx, k in AANB_SOORT:
+            if rx.match(x):
+                t[k] += 1
+                break
+    return t if sum(t.values()) else None
 
 
 def report_meta(nummers):
     out = {}
     for n in nummers:
-        js = json.loads(fetch(API_VERSLAGEN.format(n), f"verslagen/{n}.json"))
+        # de dienst antwoordt bij drukte soms met "Fout bij het ophalen van de doorlichtingsverslagen."
+        js = json.loads(fetch(API_VERSLAGEN.format(n), f"verslagen/{n}.json", tries=5, check=lambda x: x.lstrip()[:1] in ("{", "[", '"')))
         if isinstance(js, str):
             js = json.loads(js)
-        for sj in js["rapportenlijst"][0]["schooljaren"]:
-            for r in sj["rapporten"]:
+        lijst = js.get("rapportenlijst") or [{}]
+        for sj in lijst[0].get("schooljaren") or []:
+            for r in sj.get("rapporten") or []:
                 out[r["id"]] = {"schooljaar": sj["schooljaar"], "titel": r["rapporttitel"], "id": r["id"]}
     return out
 
 
-def load_report(rid, meta):
+# Verslagen van inspectie 2.0 (2018–2020) en de brede doorlichting (2021–2023) schrijven het niveau niet voluit bij
+# elk criterium: het staat enkel als symbool in de tabellen van het hoofdstuk 'Samenvatting'. pdftotext haalt die
+# tabellen door elkaar (de vakken staan als gedraaide kolomkoppen), dus die tabellen worden met pypdf gelezen, met
+# de positie van elk stuk tekst. Zonder pypdf blijven die verslagen zonder schaalscores (de site telt dan de
+# aanbevelingen).
+CRIT_ALIAS = [
+    (r"^Systematische evaluatie", "Cyclische evaluatie van de kwaliteit"),
+    (r"^Afstemming (van het aanbod )?op het gevalideerd", "Afstemming op het gevalideerd doelenkader"),
+    (r"^Leer-? en ontwikkelingsgericht", "Leer- en ontwikkelingsgerichte didactiek"),
+    (r"(Leer-? en leefklimaat|Leef-? en leerklimaat)", "Leef- en leerklimaat"),
+    (r"^Materi.le (leef|leer)", "Materiële leef- en leeromgeving"),
+    (r"^(Effectieve )?feedback", "Effectieve feedback"),
+    (r"leerlingen-? ?evaluatie|^De kleuter-", "Leerlingenevaluatie"),
+    (r"^Beeldvorming en begeleiding|begeleiding op de beeldvorming", "Onderwijs en begeleiding op maat"),
+]
+_PYPDF = None
+
+
+def crit_naam(label):
+    lab = re.sub(r"\s+", " ", label).strip()
+    for rx, naam in CRIT_ALIAS:
+        if re.search(rx, lab, re.I):
+            return naam
+    return norm_criterion(lab) or lab
+
+
+def _pypdf():
+    global _PYPDF
+    if _PYPDF is None:
+        try:
+            import pypdf
+            _PYPDF = pypdf
+        except ImportError:
+            log("   . pypdf ontbreekt (lichte versie): de scoretabellen van verslagen uit 2018–2023 worden niet zelf gelezen,"
+                " maar overgenomen uit web/fiche. Voor de volledige versie: pip install pypdf.")
+            _PYPDF = False
+    return _PYPDF
+
+
+def _groepen(waarden, tol):
+    """Gesorteerde waarden in groepjes die minder dan tol uit elkaar liggen; geeft de middens."""
+    out = []
+    for v in sorted(waarden):
+        if out and v - out[-1][-1] <= tol:
+            out[-1].append(v)
+        else:
+            out.append([v])
+    return [sum(g) / len(g) for g in out]
+
+
+def samenvatting_ratings(pdf):
+    """Schaalscores uit de tabellen van het hoofdstuk 'Samenvatting' (zie hierboven); [] als dat niet lukt."""
+    pypdf = _pypdf()
+    if not pypdf:
+        return []
+    try:
+        reader = pypdf.PdfReader(pdf)
+        n = len(reader.pages)
+        pages = []
+        for pi in range(max(0, n - 12), n):
+            items = []
+
+            def visit(text, cm, tm, fd, fs, items=items):
+                kort = re.sub(r"\s+", " ", text).strip()
+                if kort:
+                    items.append((tm[4] * cm[0] + tm[5] * cm[2] + cm[4], tm[4] * cm[1] + tm[5] * cm[3] + cm[5], kort,
+                                  re.sub(r"\s+", " ", text)))
+
+            reader.pages[pi].extract_text(visitor_text=visit)
+            pages.append(items)
+    except Exception as e:  # noqa: BLE001 – een kapotte PDF mag de build niet stoppen
+        log(f"   . samenvatting niet leesbaar: {e}")
+        return []
+
+    def symbolen(text):
+        return [c for c in text if ord(c) > 127 and not c.isalnum() and c not in "’‘“”–—…·•"]
+
+    # de legende: vier symbolen, van boven naar onder beneden / benadert / volgens / overstijgt de verwachting
+    start = None
+    for pi in range(len(pages) - 1, -1, -1):
+        if any(re.search(r"^Legend[ae]\b", t) for _, _, t, _ in pages[pi]):
+            start = pi
+            break
+    if start is None:
+        return []
+    it = pages[start]
+    y_leg = max(y for _, y, t, _ in it if re.search(r"^Legend[ae]\b", t))
+    y_71 = max((y for _, y, t, _ in it if re.match(r"^7\.1\b", t) and y < y_leg), default=y_leg - 80)
+    leg = sorted(((y, c) for _, y, t, _ in it if y_71 < y <= y_leg + 2 for c in symbolen(t)), key=lambda z: -z[0])
+    niveaus = [(y, n) for _, y, t, _ in it if y_71 < y <= y_leg + 2
+               for w, n in (("beneden", 1), ("benadert", 2), ("volgens", 3), ("overstijgt", 4)) if w in t.lower()]
+    # elk symbool krijgt het niveau dat op dezelfde hoogte staat; lukt dat niet, dan de volgorde (1 tot 4)
+    glyph = {}
+    for y, c in leg:
+        bij = [n for ny, n in niveaus if abs(ny - y) < 4]
+        if c not in glyph and len(bij) == 1:
+            glyph[c] = bij[0]
+    if len(glyph) != len({c for _, c in leg}) or len(set(glyph.values())) != len(glyph):
+        glyph = {}
+        for _, c in leg:
+            if c not in glyph:
+                glyph[c] = len(glyph) + 1
+        if len(glyph) != 4:
+            return []
+    if len(glyph) < 3:
+        return []
+
+    ratings, sect = [], None
+    for pi in range(start, len(pages)):
+        # stukjes tekst op dezelfde hoogte vormen een regel; koppen ("7.2.1" + titel) worden op regels herkend
+        lijnen = []
+        for x, y, t, raw in sorted(pages[pi], key=lambda z: (-z[1], z[0])):
+            if lijnen and abs(lijnen[-1][0] - y) < 2.5:
+                lijnen[-1][1].append((x, y, t, raw))
+            else:
+                lijnen.append([y, [(x, y, t, raw)]])
+        chunks = {}
+        stop = False
+        for y, its in lijnen:
+            tekst = " ".join(t for _, _, t, _ in sorted(its))
+            if pi == start and y >= y_71 + 1:
+                continue
+            if re.match(r"^8\s+(Advies|ADVIES)", tekst):
+                stop = True
+                break
+            m = re.match(r"^7\.(\d)(?:\.(\d))?\s+(\D.*)", tekst)
+            if m:
+                sect = (m.group(1), m.group(2), m.group(3))
+                continue
+            if y < 55 or sect is None:
+                continue
+            for x, yy, t, raw in its:
+                if not re.search(r"Doorlichting schooljaar|DLOI|^\d+/\d+$|^\d+$|^/$", t, re.I):
+                    chunks.setdefault(sect, []).append((x, yy, t, raw))
+        for (n1, n2, titel), items in chunks.items():
+            if n1 == "3" or (n1 == "2" and n2 is None):
+                continue  # bewoonbaarheid/veiligheid/hygiëne telt niet mee, net als in de nieuwe verslagen
+            gl = [(x, y, glyph[c]) for x, y, t, _ in items if (s := symbolen(t)) and len(s) == 1 and s[0] in glyph
+                  and len(t.replace(" ", "")) == 1 for c in s]
+            if not gl:
+                continue
+            gx0 = min(x for x, _, _ in gl)
+            labels = [(y, t) for x, y, t, _ in items if x < gx0 - 15 and not symbolen(t) and t != "-"]
+            # kolomkoppen staan gedraaid: stukjes met dezelfde x vormen één regel, van onder naar boven te lezen;
+            # de ruwe tekst bepaalt of er een spatie tussen twee stukjes hoort ("Natuurweten" + "schappen")
+            ymax = max(gy for _, gy, _ in gl) + 4
+            kop = sorted((x, y, raw) for x, y, t, raw in items if x >= gx0 - 30 and y > ymax and not symbolen(t))
+            heads = []
+            for x, y, raw in kop:
+                if heads and abs(heads[-1][0] - x) < 1.5:
+                    heads[-1][1].append((y, raw))
+                else:
+                    heads.append([x, [(y, raw)]])
+            heads = [(x, "".join(r for _, r in sorted(parts))) for x, parts in heads]
+            cols = _groepen([x for x, _, _ in gl], 12)
+            rows = _groepen([y for _, y, _ in gl], 4)[::-1]  # van boven naar onder
+            # elke labelregel hoort bij de dichtstbijzijnde rij symbolen (een label kan over twee regels lopen)
+            # een label over twee regels: de tweede regel begint met een kleine letter en hoort bij de regel erboven
+            samen = []
+            for ly, t in sorted(labels, key=lambda z: -z[0]):
+                if samen and t[:1].islower() and samen[-1][0] - ly < 16:
+                    samen[-1][1].append(t)
+                elif samen and abs(samen[-1][0] - ly) < 2.5:
+                    samen[-1][1].append(t)
+                else:
+                    samen.append([ly, [t]])
+            rij_label = {}
+            for ly, ts in samen:
+                ry = min(rows, key=lambda r: abs(r - ly))
+                if abs(ry - ly) <= 8:
+                    rij_label.setdefault(ry, []).extend(ts)
+            olp = n1 == "2" and "onderwijsleerpraktijk" in titel.lower()
+            namen = []
+            for c in cols:
+                # een gedraaide kop begint net links van zijn kolom en loopt naar rechts
+                h = [t for x, t in sorted(heads) if max((k for k in cols if k <= x + 14), default=cols[0]) == c and -14 <= x - c < 45]
+                namen.append(re.sub(r"\s+", " ", " ".join(h)).replace(" - ", "-").strip().rstrip(".") or None)
+            for ry in rows:
+                lab = " ".join(rij_label.get(ry, []))
+                if not lab:
+                    continue
+                for x, y, score in gl:
+                    if abs(y - ry) > 4:
+                        continue
+                    ci = min(range(len(cols)), key=lambda k: abs(cols[k] - x))
+                    if n1 == "1":
+                        s_naam = "Kwaliteitsontwikkeling"
+                    elif olp:
+                        s_naam = namen[ci] or re.sub(r"^De\s+", "", titel).strip()
+                    else:
+                        s_naam = re.sub(r"\s+", " ", titel).strip()
+                    ratings.append({"sectie": s_naam, "criterium": crit_naam(lab), "score": score, "tekst": ""})
+        if stop:
+            break
+    return ratings
+
+
+def criterium_teksten(t, namen):
+    """Tekst van de inspectie per (sectie, criterium) uit hoofdstuk 3 en 4, voor verslagen waar de score enkel in
+    de samenvatting staat. Sectie = 'Kwaliteitsontwikkeling' of de titel van 4.x; namen = de criteria uit de
+    samenvatting. Links staat het criterium (soms over meerdere regels, rechts uitgelijnd), rechts de tekst."""
+    toc = {}
+    for mm in re.finditer(r"^\s*(4\.\d+)\s+(.+?)\s*[-.]{3,}\s*\d*\s*$", t, re.M):
+        toc.setdefault(mm.group(1), mm.group(2).strip())
+    blokken, sec, cur, started = [], None, None, False
+    for ln in t.split("\n"):
+        s = ln.rstrip()
+        if re.match(r"^\s*(Doorlichting schooljaar|Brede doorlichting schooljaar|DLOI|so - |bao - |dbso\+?so - )|^\s*\d+(/\d+)?\s*$", s):
+            continue
+        m = re.match(r"^\s*(\d)\s{1,8}([A-Z][^-.]{5,})$", s)
+        if m:
+            num = int(m.group(1))
+            if num in (3, 4):
+                started, sec, cur = True, ("Kwaliteitsontwikkeling" if num == 3 else None), None
+                continue
+            if started and num >= 5:
+                break
+        if not started:
+            continue
+        m = re.match(r"^\s*(4\.\d+)\s+(.+)$", s)
+        if m:
+            sec, cur = toc.get(m.group(1), m.group(2).strip()), None
+            continue
+        if not s.strip() or sec is None:
+            continue
+        lead = len(s) - len(s.lstrip())
+        if lead >= 20:
+            label, body = "", s.strip()
+        else:
+            m = re.match(r"^\s*(\S.*?)\s{2,}(\S.*)$", s)
+            label, body = (m.group(1), m.group(2)) if m and len(m.group(1)) < 45 else (s.strip(), "")
+        if label and label[:1].isupper():
+            cur = {"sec": sec, "label": [label], "body": []}
+            blokken.append(cur)
+        elif label and cur is not None:
+            cur["label"].append(label)
+        if body and cur is not None:
+            cur["body"].append(body)
+    out = {}
+    for b in blokken:
+        crit = crit_naam(" ".join(b["label"]))
+        if crit in namen and b["body"]:
+            out.setdefault((b["sec"], crit), re.sub(r"\s+", " ", " ".join(b["body"])).strip())
+    return out
+
+
+_EERDER = None
+
+
+def _kopie_sleutel(rep):
+    """Herkent identieke kopieën van één doorlichting (een verslag per schoolnummer, met een ander id)."""
+    return (rep.get("datum"), rep.get("advies"), tuple(rep.get("aanbevelingen") or ()))
+
+
+def eerdere_ratings(rid, rep):
+    """Zonder pypdf (de lichte versie, bv. op de Pi): de scores die een eerdere build met pypdf voor hetzelfde verslag
+    (of een identieke kopie ervan met een ander id) uit de samenvatting haalde, staan nog in web/fiche/*.json. Die
+    worden hergebruikt."""
+    global _EERDER
+    if _EERDER is None:
+        _EERDER = {}
+        for fn in glob.glob(os.path.join(FICHE_DIR, "*.json")):
+            try:
+                with open(fn, encoding="utf-8") as f:
+                    fiche = json.load(f) or {}
+            except (OSError, ValueError):
+                continue
+            for v in [fiche.get("verslag") or {}] + list(fiche.get("extra_verslagen") or []):
+                if v.get("id") and v.get("scores_uit") == "samenvatting" and v.get("ratings"):
+                    _EERDER[v["id"]] = v["ratings"]
+                    _EERDER[_kopie_sleutel(v)] = v["ratings"]
+        if _EERDER:
+            log(f"   . pypdf ontbreekt: scores uit de samenvatting worden hergebruikt uit web/fiche")
+    r = _EERDER.get(rid) or _EERDER.get(_kopie_sleutel(rep)) or []
+    return [dict(x) for x in r]
+
+
+def _sleutel(s):
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def verslag_tekst(rid):
+    """De PDF van een verslag (gedownload en gecachet) en de tekst ervan."""
     pdf = os.path.join(CACHE, "pdf", f"{rid}.pdf")
     if not os.path.exists(pdf) or FRESH:
         fetch(PDF_URL.format(rid), f"pdf/{rid}.pdf", binary=True)
@@ -361,7 +795,24 @@ def load_report(rid, meta):
     if not os.path.exists(txt) or FRESH:
         subprocess.run([pdftotext_bin(), "-layout", "-enc", "UTF-8", pdf, txt], check=True)
     with open(txt, encoding="utf-8", errors="replace") as f:
-        rep = parse_report(f.read())
+        return pdf, f.read()
+
+
+def load_report(rid, meta):
+    pdf, text = verslag_tekst(rid)
+    rep = parse_report(text)
+    if not rep["ratings"]:
+        rep["ratings"] = samenvatting_ratings(pdf) if _pypdf() else eerdere_ratings(rid, rep)
+        if rep["ratings"]:
+            teksten = criterium_teksten(text, {r["criterium"] for r in rep["ratings"]})
+            for r in rep["ratings"]:
+                k = _sleutel(r["sectie"])
+                for (sec, crit), tekst in teksten.items():
+                    ks = _sleutel(sec)
+                    if crit == r["criterium"] and (ks == k or (min(len(ks), len(k)) >= 15 and (ks.startswith(k[:30]) or k.startswith(ks[:30])))):
+                        r["tekst"] = tekst
+                        break
+            rep["scores_uit"] = "samenvatting"
     m = meta.get(rid, {})
     rep.update({"id": rid, "schooljaar": m.get("schooljaar"), "type": m.get("titel"), "url": PDF_URL.format(rid)})
     return rep
@@ -393,7 +844,13 @@ def parse_instelling(n):
                 domein = txt0
             elif "bulletsintabel" in cls0 and cur is not None:
                 cur["rijen"].append({"domein": domein, "richting": txt0, "waarden": [clean(c[1]) for c in cells[1:]]})
-        vest.append({"adres": mh.group(1).strip(), "vestigingsnr": (mh.group(2) or "").replace("vestigingsnummer:", "").strip(),
+        adres = html.unescape(mh.group(1)).strip()
+        # soms staat de naam van de campus ervoor ("GO! Dalton Gent campus LEF, Kortrijksesteenweg 12, 9000 Gent"):
+        # alleen "straat nr, postcode gemeente" houden, zodat adressen te vergelijken en op te zoeken zijn
+        delen = [d.strip() for d in adres.split(",")]
+        if len(delen) > 2 and re.match(r"\d{4} ", delen[-1]):
+            adres = ", ".join(delen[-2:])
+        vest.append({"adres": adres, "vestigingsnr": (mh.group(2) or "").replace("vestigingsnummer:", "").strip(),
                      "schoolnummer": n, "groepen": groepen})
     return fiche, vest
 
@@ -439,6 +896,78 @@ def iw_profiel(items):
     for i in sorted(items):
         if IW_REL.search(i):
             score += 5; tags.append(i)
+    return min(100, score), tags
+
+
+# ------------------------------------------------------------------ interesses (automatische lijsten)
+# Voor de andere interesses dan STEM en IW is er geen handgemaakte lijst: elke gewone secundaire school
+# binnen SO_STRAAL_M van Gent komt in aanmerking, en het studieaanbod bepaalt de score. Een school staat in
+# de lijst vanaf INTERESSE_MIN punten. De opties in 2A tellen flink mee: dat is wat een kind van 12 nu kiest.
+# Punten per richting (exacte namen zoals op Onderwijsaanbod; reguliere expressie, hoofdletters maken niet uit).
+INTERESSE_MIN = 20
+INTERESSES = {
+    "talen": dict(
+        titel="Talen", kort="Talen", aanbod_label="Talenaanbod",
+        uitleg="Scholen met een talenaanbod (moderne talen, Latijn en Grieks, taal en communicatie) in Gent en omgeving, "
+               "automatisch gekozen uit het officiële studieaanbod.",
+        aanbod_uitleg="<b>Talenaanbod</b>: punten voor Moderne talen, Latijn en Grieks (en hun combinaties in de 3de graad), "
+                      "Taal en communicatie(wetenschappen), Toerisme en de 2A-opties Klassieke talen en Moderne talen en wetenschappen (Onderwijsaanbod Vlaanderen).",
+        regels=[("Moderne talen", 30), ("Latijn-Moderne talen|Grieks-Latijn", 15), ("Latijn", 10),
+                ("Moderne talen-Wetenschappen|Economie-Moderne talen", 8), ("Grieks-Wiskunde", 5), ("Latijn-Wiskunde|Latijn-Wetenschappen", 4),
+                ("Taal en communicatiewetenschappen", 25), ("Taal en communicatie", 20), ("Toerisme.*", 10),
+                ("2A Klassieke talen.*", 20), ("2A Moderne talen en wetenschappen", 15)]),
+    "economie": dict(
+        titel="Economie en organisatie", kort="Economie", aanbod_label="Economie-aanbod",
+        uitleg="Scholen met economie, bedrijfsbeheer of organisatie in het aanbod, in Gent en omgeving, "
+               "automatisch gekozen uit het officiële studieaanbod.",
+        aanbod_uitleg="<b>Economie-aanbod</b>: punten voor Economische wetenschappen, Bedrijfswetenschappen, de economierichtingen in de 3de graad, "
+                      "Bedrijf en organisatie, handel en logistiek, en de 2A-optie Economie en organisatie (Onderwijsaanbod Vlaanderen).",
+        regels=[("Economische wetenschappen", 30), ("Bedrijfswetenschappen", 25), ("Bedrijf en organisatie", 15),
+                ("Economie-Moderne talen|Economie-Wiskunde", 10), ("Bedrijfsondersteunende informaticawet.*", 10),
+                ("Bedrijfsorganisatie|Internationale handel en logistiek|Topsport-Economie", 8),
+                ("Commerci.le organisatie|Organisatie en logistiek|Applicatie- en databeheer \\(domein E&O\\)", 6),
+                ("Onthaal, organisatie en sales", 4), ("Commercieel assistent|Logistiek", 3),
+                ("2A Economie en organisatie", 20), ("2B Economie en organisatie.*|2B Eco.*", 3)]),
+    "maatschappij": dict(
+        titel="Mens en maatschappij", kort="Mens & maatschappij", aanbod_label="Aanbod mens & maatschappij",
+        uitleg="Scholen met humane wetenschappen, welzijn, opvoeding of zorg in het aanbod, in Gent en omgeving, "
+               "automatisch gekozen uit het officiële studieaanbod.",
+        aanbod_uitleg="<b>Aanbod mens &amp; maatschappij</b>: punten voor Humane wetenschappen, (Maatschappij- en) Welzijnswetenschappen, "
+                      "Maatschappij en welzijn, Gezondheidszorg, Opvoeding en begeleiding, zorgrichtingen en de 2A-optie Maatschappij en welzijn (Onderwijsaanbod Vlaanderen).",
+        regels=[("Humane wetenschappen", 30), ("Maatschappij- en welzijnswetenschappen", 20), ("Welzijnswetenschappen", 15),
+                ("Maatschappij en welzijn", 10), ("Gezondheidszorg|Opvoeding en begeleiding", 8), ("Zorg en welzijn", 6),
+                ("Kinderbegeleider|Verpleegkunde HBO", 4),
+                ("Basiszorg en ondersteuning|Basisverpleegkunde HBO|Verzorgende/Zorgkundige|Persoonsbegeleider|Integrale veiligheid|Defensie en veiligheid", 3),
+                ("2A Maatschappij en welzijn", 20), ("2B Maatschappij en welzijn.*|2B .*Maatschappij-welzijn", 3)]),
+    "kunst": dict(
+        titel="Kunst en creatie", kort="Kunst", aanbod_label="Kunstaanbod",
+        uitleg="Scholen met beeldende of audiovisuele kunst, architectuur, muziek, dans, woordkunst of creatie in het aanbod, "
+               "in Gent en omgeving, automatisch gekozen uit het officiële studieaanbod.",
+        aanbod_uitleg="<b>Kunstaanbod</b>: punten voor beeldende, audiovisuele en architecturale kunsten en vorming, muziek, dans, woordkunst-drama, "
+                      "fotografie, creatie en mode, podiumtechnieken en de 2A-optie Kunst en creatie (Onderwijsaanbod Vlaanderen).",
+        regels=[("Beeldende en audiovisuele kunsten|Architecturale en beeldende kunsten", 30), ("Dans|Muziek|Woordkunst-drama", 25),
+                ("Beeldende kunst", 20), ("Beeldende vorming|Architecturale en beeldende vorming|Beeldende en audiovisuele vorming", 15),
+                ("Architecturale vorming|Audiovisuele vorming|Architectuur en interieur|Fotografie", 12),
+                ("Creatie en mode.*|Podiumtechnieken", 10), ("Decor.*", 6),
+                ("Mode .*|Grafimedia.*|Crossmedia.*|Printmedia|Grafische technieken.*|Bijzond.*na OK4", 5), ("Moderealisatie.*", 3),
+                ("2A Kunst en creatie", 20), ("2B .*Kunst.*", 3)]),
+    "sport": dict(
+        titel="Sport", kort="Sport", aanbod_label="Sportaanbod",
+        uitleg="Scholen met sport of topsport in het aanbod, in Gent en omgeving, automatisch gekozen uit het officiële studieaanbod.",
+        aanbod_uitleg="<b>Sportaanbod</b>: punten voor Sportwetenschappen, Sport, Beweging en sport, Sportbegeleiding, topsport en de 2A-opties Sport en Topsport (Onderwijsaanbod Vlaanderen).",
+        regels=[("Sportwetenschappen", 35), ("Sport|Topsport.*", 20), ("Beweging en sport|Sportbegeleiding", 15),
+                ("2A Sport|2A Topsport", 20), ("2B Sport.*|2B .*- Sport", 5)]),
+}
+
+
+def interesse_profiel(items, regels):
+    score, tags = 0, []
+    for it in sorted(items):
+        for rx, punten in regels:
+            if re.fullmatch(rx, it, re.I):
+                score += punten
+                tags.append(it)
+                break
     return min(100, score), tags
 
 
@@ -582,12 +1111,25 @@ def vind_datums(text, vandaag):
     return uniq
 
 
+def nette_tijd(t):
+    """Eén schrijfwijze voor een uur of een tijdvak: '19.00 uur', '10.00 - 16.30 uur'.
+    Leest '19u', '19u30', '19:30', '19.30 u', '10 tot 16 uur' en ook de oude fout '18:30.00 uur'.
+    Tekst zonder uur ('avond', 'ganse dag', 'op afspraak') of met andere woorden erbij blijft zoals hij is."""
+    t = " ".join((t or "").split())
+    if not re.search(r"\d", t):
+        return t
+    s = t.lower().replace("–", "-").replace("tot", "-")
+    s = re.sub(r"(\d{1,2}[.:u]\d{2})[.:]00\b", r"\1", s)  # '18:30.00' (oude fout) -> '18:30'
+    uren = re.findall(r"(\d{1,2})(?:\s*[.:uh]\s*(\d{2}))?(?!\d)", s)
+    rest = re.sub(r"\d{1,2}(?:\s*[.:uh]\s*\d{2})?(?!\d)", " ", s)
+    rest = re.sub(r"\b(uur|u|h|van|vanaf)\b|-", " ", rest).strip()
+    if rest or not 1 <= len(uren) <= 2 or any(int(h) > 24 or int(m or 0) > 59 for h, m in uren):
+        return t
+    return " - ".join(f"{int(h)}.{m or '00'}" for h, m in uren) + " uur"
+
+
 def norm_tijd(t):
-    t = t.lower().replace("tot", "-")
-    t = re.sub(r"(\d{1,2})u(\d{2})", r"\1.\2", t)
-    t = re.sub(r"(\d{1,2})u\b", r"\1.00", t)
-    t = t.replace("uur", "").replace("  ", " ")
-    return " ".join(t.split()) + (" uur" if re.search(r"\d", t) else "")
+    return nette_tijd(t)
 
 
 def tijd_uit_context(ctx):
@@ -710,6 +1252,8 @@ def koppel_infomomenten(school, meta, ok_lijst, vandaag):
             log(f"   infomomenten via schoolwebsite: {len(extra)}")
         momenten += extra
     vanaf = (vandaag - datetime.timedelta(days=150)).isoformat()
+    for m in momenten:
+        m["tijd"] = nette_tijd(m.get("tijd"))
     school["infomomenten"] = [m for m in unieke_momenten(momenten) if m["datum"] >= vanaf]
     school["infomomenten_url"] = OK_INFO_PAGINA
     n_up = sum(1 for m in school["infomomenten"] if m["datum"] >= vandaag.isoformat())
@@ -754,7 +1298,13 @@ def is_kassei(tagstr):
 
 def brouter(points, key):
     lonlats = "|".join(f"{p[1]},{p[0]}" for p in points)
-    return json.loads(fetch(BROUTER.format(lonlats), f"route2/{key}.json"))
+    query = BROUTER_QUERY.format(lonlats)
+    for base in BROUTER_URLS[:-1]:   # eigen server: één poging, snel opgeven, dan de publieke server
+        try:
+            return json.loads(fetch(base + query, f"route2/{key}.json", tries=1, pause=0, timeout=30))
+        except Exception as e:
+            log(f"   . eigen routeserver: {type(e).__name__}, brouter.de wordt gebruikt")
+    return json.loads(fetch(BROUTER_PUBLIC + query, f"route2/{key}.json"))
 
 
 def analyse_route(js, key):
@@ -916,20 +1466,228 @@ def build_route(start, dest, key, with_names):
     }
 
 
-# ------------------------------------------------------------------ main
+# ------------------------------------------------------------------ officiële schoollijsten
+def oa_csv(query, name):
+    """Een CSV-export van Onderwijsaanbod: enkel de onderwijsinstellingen (niet de besturen, CLB's ...)."""
+    raw = fetch(OA_CSV.format(query), f"oa/{name}.csv", timeout=180)
+    raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    return [r for r in csv.DictReader(io.StringIO(raw), delimiter=";")
+            if (r.get("soort instelling") or "").strip() == "Onderwijsinstelling"]
+
+
+def lambert_m(r):
+    """Afstand tot het centrum van Gent in meter, uit de Lambert-coördinaten van een CSV-rij."""
+    try:
+        return math.hypot(float(r["lx"]) - GENT_LAMBERT[0], float(r["ly"]) - GENT_LAMBERT[1])
+    except (KeyError, TypeError, ValueError):
+        return float("inf")
+
+
+# Het register zegt enkel "vrij gesubsidieerd"; katholieke scholen herken je aan bestuur of scholengemeenschap.
+KATHOLIEK = re.compile(r"katholiek|\bKOBA\b|\bKOGEKA\b|Connected|Evara|EDUGO|Arkorum|Sint-|Heilig|Onze-Lieve|O\.-?L\.-?V|\bOLV\b|Don Bosco|"
+                       r"Broeders|Zusters|Jozef|Maria|Vincentius|Annuntiaten|Visitatie|Ursulinen|Kindsheid Jesu|Christus|Kerk|Leiepoort|"
+                       r"Mozaïek|Scheppers|Emmaüs|VLOT|Lutgardis|\bIVG\b", re.I)
+
+
+def net_label(fiche, csv_net=""):
+    net = fiche.get("onderwijsnet") or csv_net or ""
+    wie = " ".join(fiche.get(k) or "" for k in ("bestuur", "scholengemeenschap", "naam"))
+    if net.startswith("Gemeenschap"):
+        return "GO!"
+    if net.startswith("Officieel"):
+        return "Stad Gent" if "Stad Gent" in wie else "Provinciaal" if re.search(r"provinc", wie, re.I) else "Gemeentelijk"
+    if net.startswith("Vrij"):
+        return "Katholiek" if KATHOLIEK.search(wie) else "Vrij"
+    return net or "?"
+
+
+VERSLAG_SKIP = re.compile(r"BVH|bewoonbaarheid|controle|opvolging|onderzoek|HBO5", re.I)
+ADRES_KOP = re.compile(r"organiseert onderwijs (?:op|in) volgende (?:adressen|vestigingsplaats)", re.I)
+ADRES_LIJN = re.compile(r"^[^A-Za-zÀ-ÿ]*([A-Za-zÀ-ÿ].*?)\s+(\d+)[A-Za-z0-9/_+]*(?:\s+bus\s+\S+)?\s*[-–]\s+(\d{4})\s+\S")
+
+
+def straat_sleutel(straat):
+    s_ = straat.lower().replace("st.-", "sint-").replace("st-", "sint-")
+    return re.sub(r"[^a-z0-9]", "", s_.translate(str.maketrans("àáâäèéêëìíîïòóôöùúûü", "aaaaeeeeiiiioooouuuu")))
+
+
+def adres_sleutel(adres):
+    """'Kartuizerlaan 20, 9000 Gent' → ('kartuizerlaan', '20', '9000')."""
+    m = re.match(r"^\s*(.*?\D)\s*(\d+)\D.*?(\d{4})\b", adres)
+    return (straat_sleutel(m.group(1)), m.group(2), m.group(3)) if m else None
+
+
+def verslag_adressen(text):
+    """De adressen waarop een verslag betrekking heeft: 'De doorlichtingseenheid organiseert onderwijs op volgende
+    adressen' of 'De school organiseert onderwijs in volgende vestigingsplaats(en)'. Leeg bij oudere verslagen."""
+    out = set()
+    for m in ADRES_KOP.finditer(text):
+        for ln in text[m.end():m.end() + 2500].split("\n")[1:40]:
+            if re.match(r"^\s*(Het aanbod|Deze eenheid|[0-9]\s{1,3}[A-Z][a-z])", ln):
+                break
+            if re.search(r"DLOI|doorlichting schooljaar|instelling \d", ln, re.I):
+                continue   # kop- of voettekst van de pagina
+            a = ADRES_LIJN.match(ln)
+            if a:
+                out.add((straat_sleutel(a.group(1)), a.group(2), a.group(3)))
+    return out
+
+
+def zelfde_straat(a, b):
+    """'wachtebekedorp' ~ 'dorp', 'hhartlaan' ~ 'heilighartlaan': gelijk, of de ene eindigt op de andere, of een
+    gemeenschappelijk einde van minstens 6 letters."""
+    if a == b or (min(len(a), len(b)) >= 4 and (a.endswith(b) or b.endswith(a))):
+        return True
+    n = 0
+    while n < min(len(a), len(b)) and a[-1 - n] == b[-1 - n]:
+        n += 1
+    return n >= 6 and n >= min(len(a), len(b)) - 3
+
+
+def adres_past(verslag_adr, school_adr):
+    """Dezelfde straat met hetzelfde huisnummer, of dezelfde straat en postcode (huisnummers verschillen soms)."""
+    for k in school_adr:
+        for a in verslag_adr:
+            if k and zelfde_straat(k[0], a[0]) and (k[1] == a[1] or k[2] == a[2]):
+                return True
+    return False
+
+
+def _inhoud(rep):
+    return (rep.get("datum"), rep.get("advies"), tuple((r["sectie"], r["criterium"], r["score"]) for r in rep.get("ratings") or []))
+
+
+def kies_verslagen(meta, niveau, hoofdadres, andere_adressen=()):
+    """Het juiste doorlichtingsverslag voor een school: het recentste voor dit niveau waarvan de doorlichte adressen
+    het adres van de school bevatten (een verslag geldt voor een doorlichtingseenheid, niet altijd de hele school).
+    Geeft (verslag-id, extra ids, opmerking): extra = andere verslagen uit hetzelfde schooljaar voor dezelfde school
+    met een andere inhoud (bv. middenschool en bovenbouw apart doorgelicht); identieke kopieën per schoolnummer niet."""
+    kand = sorted([m for m in meta.values() if "doorlichting" in m["titel"].lower() and not VERSLAG_SKIP.search(m["titel"])
+                   and re.search(rf"\(([a-z]+\+)*{niveau}(\+[a-z]+)*\)", m["titel"])],
+                  key=lambda m: (m["schooljaar"] or "", m["id"]), reverse=True)
+    if not kand:
+        return None, [], None
+    hoofd = [adres_sleutel(hoofdadres)]
+    alle = hoofd + [adres_sleutel(a) for a in andere_adressen]
+    adr = {}
+    for m in kand:
+        try:
+            adr[m["id"]] = verslag_adressen(verslag_tekst(m["id"])[1])
+        except Exception as e:  # noqa: BLE001 – een verslag dat niet te downloaden is, slaan we over
+            log(f"   . verslag {m['id']} niet leesbaar: {e}")
+            adr[m["id"]] = None
+    # eerst een verslag over het hoofdadres, dan over een andere campus van de school, dan een ouder verslag
+    # zonder adreslijst (doorlichtingsronde 3, voor de hele school)
+    keuze, opm = None, None
+    for adressen in (hoofd, alle):
+        keuze = next((m for m in kand if adr[m["id"]] and adres_past(adr[m["id"]], adressen)), None)
+        if keuze:
+            break
+    if keuze is None:
+        keuze = next((m for m in kand if adr[m["id"]] == set()), None)
+    if keuze is None:
+        keuze = kand[0]
+        opm = "geen verslag met het adres van de school gevonden; het recentste genomen"
+    elif keuze is not kand[0]:
+        nieuwer = [m for m in kand if (m["schooljaar"] or "", m["id"]) > (keuze["schooljaar"] or "", keuze["id"])]
+        anders = [m["id"] for m in nieuwer if adr[m["id"]]]
+        zonder = [m["id"] for m in nieuwer if not adr[m["id"]]]
+        opm = "; ".join(x for x in (f"recentere verslagen {anders} gelden voor een andere vestiging" if anders else "",
+                                    f"recentere verslagen {zonder} zonder adreslijst niet genomen" if zonder else "") if x) or None
+    extra, gezien = [], None
+    for m in kand:
+        if m is keuze or m["schooljaar"] != keuze["schooljaar"] or not adr[m["id"]] or not adres_past(adr[m["id"]], alle):
+            continue
+        if gezien is None:
+            gezien = {_inhoud(load_report(keuze["id"], meta))}
+        inh = _inhoud(load_report(m["id"], meta))
+        if inh not in gezien:
+            gezien.add(inh)
+            extra.append(m["id"])
+    return keuze["id"], extra, opm
+
+
+def verslagen_voor(naam, meta, niveau, hoofdadres, andere_adressen=(), lijst_id=None):
+    """Hoofdverslag (met het advies van een latere opvolging) en de extra verslagen van een school."""
+    rid, extra_ids, opm = kies_verslagen(meta, niveau, hoofdadres, andere_adressen)
+    if opm:
+        log(f"   . {opm}")
+    # het verslag uit de lijst kan een identieke kopie zijn (zelfde doorlichting, ander schoolnummer): dan dat houden
+    if lijst_id and rid != lijst_id and lijst_id in meta and meta[lijst_id]["schooljaar"] == meta.get(rid, {}).get("schooljaar") \
+            and _inhoud(load_report(lijst_id, meta)) == _inhoud(load_report(rid, meta)):
+        rid = lijst_id
+    if lijst_id and rid != lijst_id:
+        oud, nieuw = meta.get(lijst_id, {}), meta.get(rid, {})
+        if (nieuw.get("schooljaar") or "") > (oud.get("schooljaar") or ""):
+            log(f"NIEUWER VERSLAG: {naam} · {nieuw.get('titel')} ({nieuw.get('schooljaar')}, id {rid}) gebruikt i.p.v. {lijst_id}")
+        else:
+            log(f"   ! verslag {rid} gekozen i.p.v. {lijst_id} uit de lijst (adres van de school)")
+    rep = load_report(rid, meta) if rid else geen_verslag()
+    if rid and not rep.get("advies"):
+        # soms staat het advies in een apart kort verslag met dezelfde titel (bv. na een voorlopige erkenning)
+        for m in meta.values():
+            if m["id"] != rid and m["titel"] == meta[rid]["titel"] and m["schooljaar"] == meta[rid]["schooljaar"]:
+                a = load_report(m["id"], meta)
+                if a.get("advies"):
+                    rep["advies"], rep["advies_uit"] = a["advies"], {"id": m["id"], "url": PDF_URL.format(m["id"])}
+                    log(f"   . advies {a['advies']} uit verslag {m['id']}")
+                    break
+    opv = opvolging(meta, niveau, rep)
+    if opv and opv["advies"] != rep.get("advies"):
+        rep["opvolging"] = opv
+        rep["advies_doorlichting"] = rep.get("advies")
+        rep["advies"] = opv["advies"]
+        log(f"   . advies na opvolging {opv['schooljaar']}: {opv['advies']} (was {rep['advies_doorlichting']})")
+    extra = []
+    for x in extra_ids:
+        r = load_report(x, meta)
+        o = opvolging(meta, niveau, r)
+        if o and o["advies"] != r.get("advies"):
+            r["opvolging"], r["advies_doorlichting"], r["advies"] = o, r.get("advies"), o["advies"]
+        extra.append(r)
+    if extra:
+        log(f"   . ook verslag(en) {extra_ids} van dezelfde doorlichting (andere eenheid)")
+    return rep, extra
+
+
+def opvolging(meta, niveau, rep):
+    """Een opvolgingsverslag na dit verslag (na een beperkt gunstig of ongunstig advies): het nieuwe advies."""
+    later = [m for m in meta.values() if "opvolging" in m["titel"].lower() and "bewoonbaarheid" not in m["titel"].lower()
+             and re.search(rf"\(([a-z]+\+)*{niveau}(\+[a-z]+)*\)", m["titel"])
+             and (m["schooljaar"] or "") >= (rep.get("schooljaar") or "") and m["id"] != rep.get("id")]
+    if not later or not rep.get("id"):
+        return None
+    m = max(later, key=lambda m: (m["schooljaar"] or "", m["id"]))
+    o = load_report(m["id"], meta)
+    if not o.get("advies"):
+        return None
+    return {"id": m["id"], "datum": o.get("datum"), "schooljaar": m["schooljaar"], "type": m["titel"], "advies": o["advies"],
+            "url": PDF_URL.format(m["id"])}
+
+
+def geen_verslag():
+    return {"id": None, "datum": None, "periode": None, "advies": None, "advies_tekst": None, "leerlingenbegeleiding": None,
+            "gok": None, "scope": [], "addendum": None, "inbreuken": [], "ratings": [], "aanbevelingen": [],
+            "schooljaar": None, "type": None, "url": None}
+
+
+def historiek_van(meta):
+    skip = ("BVH", "bewoonbaarheid", "HBO5", "controle")
+    return sorted([{"schooljaar": v["schooljaar"], "titel": v["titel"], "url": PDF_URL.format(k), "id": k}
+                   for k, v in meta.items() if not any(x in v["titel"] for x in skip)],
+                  key=lambda x: (x["schooljaar"], x["id"]), reverse=True)
+
+
+# ------------------------------------------------------------------ secundaire scholen
 MAX_CAMPUS_M = 25000
 
 
-def build_school(s, lijst):
+def build_school(s):
     log("-", s["naam"])
     alle_nummers = s["nummers"] + s.get("partner", [])
     meta = report_meta(s["nummers"])
-    rep = load_report(s["verslag"], meta)
-    extra = [load_report(e, meta) for e in s.get("extra", [])]
-    skip = ("BVH", "bewoonbaarheid", "HBO5", "controle")
-    historiek = sorted([{"schooljaar": v["schooljaar"], "titel": v["titel"], "url": PDF_URL.format(k), "id": k}
-                        for k, v in meta.items() if not any(x in v["titel"] for x in skip)],
-                       key=lambda x: (x["schooljaar"], x["id"]), reverse=True)
+    rep, extra = verslagen_voor(s["naam"], meta, "so", s["campus"], s.get("campussen") or [], s.get("verslag"))
+    historiek = historiek_van(meta)
     fiche, vestigingen = {}, []
     for i, n in enumerate(alle_nummers):
         f, v = parse_instelling(n)
@@ -951,7 +1709,11 @@ def build_school(s, lijst):
     # enkel vestigingen in de buurt (sommige scholengroepen hebben vestigingen in heel Vlaanderen)
     dichtbij = []
     for v in vestigingen:
-        loc = geocode(v["adres"])
+        try:
+            loc = locate(v["adres"], s.get("coords"))
+        except ValueError as e:
+            log(f"   ! {e}, vestiging overgeslagen")
+            continue
         v["_loc"] = loc
         if v["adres"] == s["campus"] or haversine(CENTRUM[0], CENTRUM[1], loc[0], loc[1]) <= MAX_CAMPUS_M:
             dichtbij.append(v)
@@ -962,16 +1724,14 @@ def build_school(s, lijst):
         allow = {a.lower() for a in s["campussen"]}
         vestigingen = [v for v in vestigingen if v["adres"].lower() in allow]
     per_adres = {v["adres"]: v for v in vestigingen}
-    items = sorted({r["richting"] for v in vestigingen if not v.get("partner") for g in v["groepen"] for r in g["rijen"]})
     items_all = sorted({r["richting"] for v in vestigingen for g in v["groepen"] for r in g["rijen"]})
-    score, tags = (stem_profiel if lijst == "stem" else iw_profiel)(items_all)
 
     campus_adres = s["campus"]
     if campus_adres not in per_adres:
         vestigingen.insert(0, {"adres": campus_adres, "vestigingsnr": "", "schoolnummers": s["nummers"], "groepen": []})
     campussen = []
     for v in vestigingen:
-        loc = v.get("_loc") or geocode(v["adres"])
+        loc = v.get("_loc") or locate(v["adres"], s.get("coords"))
         is_main = v["adres"] == campus_adres
         graden = sorted({g["titel"] for g in v["groepen"]})
         campussen.append({"adres": v["adres"], "lat": loc[0], "lon": loc[1], "hoofd": is_main, "graden": graden,
@@ -982,38 +1742,266 @@ def build_school(s, lijst):
     main = campussen[0]
     eerste_graad = "A+B" if "1ste leerjaar B" in items_all and "1ste leerjaar A" in items_all else (
         "A" if "1ste leerjaar A" in items_all else ("B" if "1ste leerjaar B" in items_all else "geen"))
+    eigen_graden = [g for c in campussen if not c["partner"] for g in c["graden"]]
+    middenschool = bool(eigen_graden) and all(g.lower().startswith("1ste graad") for g in eigen_graden)
     log(f"   verslag {rep['datum']} {rep['advies']} ratings={len(rep['ratings'])} inbreuken={len(rep['inbreuken'])}")
     return {
-        "id": s["id"], "naam": s["naam"], "nummers": s["nummers"], "net": s["net"], "adres": campus_adres,
+        "id": s["id"], "niveau": "so", "naam": s["naam"], "nummers": s["nummers"], "net": s["net"], "adres": campus_adres,
         "lat": main["lat"], "lon": main["lon"],
-        "fiche": {k: fiche.get(k) for k in ("telefoon", "e-mail", "website", "onderwijsnet", "bestuur", "scholengemeenschap", "clb", "leersteuncentrum")},
+        "fiche": {k: fiche.get(k) for k in ("telefoon", "e-mail", "website", "onderwijsnet", "directeur", "bestuur", "scholengemeenschap", "clb", "leersteuncentrum")},
         "verslag": rep, "extra_verslagen": extra, "historiek": historiek,
-        "aanbod": items_all, "aanbod_score": score, "aanbod_richtingen": tags, "eerste_graad": eerste_graad,
+        "aanbod": items_all, "eerste_graad": eerste_graad, "middenschool": middenschool,
         "campussen": campussen,
         "onderwijsaanbod_url": API_INSTELLING.format(s["nummers"][0]),
     }
 
 
+def so_pool():
+    """Alle gewone voltijdse secundaire scholen met een vestiging binnen SO_STRAAL_M van Gent: nummer → CSV-rijen."""
+    per = {}
+    for r in oa_csv("hs=311", "secundair"):
+        if "voltijds gewoon secundair" in (r.get("instellingstype") or "") and lambert_m(r) <= SO_STRAAL_M:
+            per.setdefault(int(r["schoolnummer"]), []).append(r)
+    return per
+
+
+def auto_so_def(n, rows):
+    """Een school die niet in een handgemaakte lijst staat. Campus = de vestiging met een 1ste graad (daar begint
+    een kind), anders die met het grootste aanbod."""
+    fiche, vest = parse_instelling(n)
+    dichtbij = {r["adres"].strip().lower() for r in rows}
+    kandidaten = [v for v in vest if v["adres"].lower() in dichtbij] or vest
+
+    def gewicht(v):
+        return (any(g["titel"].lower().startswith("1ste graad") for g in v["groepen"]), sum(len(g["rijen"]) for g in v["groepen"]))
+    campus = max(kandidaten, key=gewicht)["adres"] if kandidaten else rows[0]["adres"].strip()
+    return dict(id=f"s{n}", naam=fiche.get("naam") or rows[0]["naam"].strip(), nummers=[n], campus=campus,
+                net=net_label(fiche, rows[0].get("net") or ""), coords=csv_coords(rows))
+
+
+# ------------------------------------------------------------------ lagere scholen
+def bao_defs():
+    """Lagere scholen in de stad Gent, één per vestiging. Vestigingen vlak bij elkaar (< 400 m) blijven één school."""
+    lager = [r for r in oa_csv("hs=211", "lager")
+             if (r.get("postcode") or "").strip().isdigit() and int(r["postcode"]) in BAO_POSTCODES]
+    kleuter = oa_csv("hs=111", "kleuter")
+    kl_adres = {(r["schoolnummer"], r["adres"].strip().lower()) for r in kleuter}
+    kl_nr = {r["schoolnummer"] for r in kleuter}
+    methode, methode_nr = {}, {}
+    for code, naam in METHODES.items():
+        for r in oa_csv(f"om={code}", f"methode_{code}"):
+            methode[(r["schoolnummer"], r["adres"].strip().lower())] = naam
+            methode_nr.setdefault(r["schoolnummer"], naam)
+    per = {}
+    for r in lager:
+        per.setdefault(r["schoolnummer"], []).append(r)
+    defs, gezien = [], {}
+    for nr, rows in sorted(per.items(), key=lambda x: int(x[0])):
+        rows.sort(key=lambda r: (r.get("hoofdzetel") != "True", int(r.get("intern_vplnummer") or 0)))
+        groepen = []   # [hoofdrij, [rijen dichtbij]]
+        for r in rows:
+            for g in groepen:
+                try:
+                    d = math.hypot(float(r["lx"]) - float(g[0]["lx"]), float(r["ly"]) - float(g[0]["ly"]))
+                except ValueError:
+                    d = 1e9
+                if d < 400:
+                    g[1].append(r)
+                    break
+            else:
+                groepen.append([r, []])
+        for i, (r, bij) in enumerate(groepen):
+            adres = r["adres"].strip()
+            key = (nr, adres.lower())
+            kl = "ja" if key in kl_adres or any((nr, b["adres"].strip().lower()) in kl_adres for b in bij) else "elders" if nr in kl_nr else "nee"
+            meth = methode.get(key) or (methode_nr.get(nr) if len(rows) == 1 else None)
+            naam = r["naam"].strip()
+            if i and naam == groepen[0][0]["naam"].strip():
+                naam += f" – vestiging {r['straat'].strip()}"
+            # twee instellingsnummers met dezelfde naam op dezelfde adressen (bv. Klim): één school tonen
+            adressen = {adres.lower()} | {b["adres"].strip().lower() for b in bij}
+            if any(naam == n and adressen & a for n, a in gezien.items()):
+                log(f"   ({naam}, nummer {nr}: zelfde school als een eerder nummer, overgeslagen)")
+                continue
+            gezien[naam] = adressen
+            defs.append(dict(id=f"b{nr}" if i == 0 else f"b{nr}v{r.get('intern_vplnummer') or i}", nummer=int(nr), naam=naam,
+                             adres=adres, bij=[b["adres"].strip() for b in bij], csv_net=r.get("net") or "",
+                             kleuter=kl, methode=meth, soort=r.get("instellingstype") or "", coords=csv_coords([r] + bij)))
+    return defs
+
+
+def build_bao(e, gedeeld):
+    log("-", e["naam"])
+    nr = e["nummer"]
+    if nr not in gedeeld:   # fiche en lijst van verslagen gelden voor alle vestigingen van een school
+        fiche, _ = parse_instelling(nr)
+        meta = report_meta([nr])
+        gedeeld[nr] = (fiche, meta, historiek_van(meta))
+    fiche, meta, historiek = gedeeld[nr]
+    # het verslag hangt af van de vestiging: een school kan per vestiging een eigen doorlichtingseenheid hebben
+    rep, extra = verslagen_voor(e["naam"], meta, "bao", e["adres"], e["bij"])
+    log(f"   verslag {rep['datum']} {rep['advies']} ratings={len(rep['ratings'])}")
+    campussen = []
+    for adres in [e["adres"]] + e["bij"]:
+        try:
+            lat, lon = locate(adres, e["coords"])
+        except ValueError as err:
+            log(f"   ! {err}")
+            continue
+        campussen.append({"adres": adres, "lat": lat, "lon": lon, "hoofd": adres == e["adres"], "graden": [],
+                          "partner": False, "groepen": [], "schoolnummers": [nr]})
+    if not campussen or not campussen[0]["hoofd"]:
+        raise ValueError(f"adres niet gevonden: {e['adres']}")
+    return {
+        "id": e["id"], "niveau": "bao", "naam": e["naam"], "nummers": [nr], "net": net_label(fiche, e["csv_net"]),
+        "adres": e["adres"], "lat": campussen[0]["lat"], "lon": campussen[0]["lon"],
+        "fiche": {k: fiche.get(k) for k in ("telefoon", "e-mail", "website", "onderwijsnet", "directeur", "bestuur", "scholengemeenschap", "clb", "leersteuncentrum")},
+        "verslag": rep, "extra_verslagen": extra, "historiek": historiek, "aanbod": [], "campussen": campussen,
+        "methode": e["methode"], "kleuter": e["kleuter"], "lager_alleen": "autonome lagere" in e["soort"].lower(),
+        "infomomenten": [], "onderwijsaanbod_url": API_INSTELLING.format(nr),
+    }
+
+
+# ------------------------------------------------------------------ uitvoer
+LICHT_VERSLAG = ("id", "datum", "advies", "leerlingenbegeleiding", "schooljaar", "type", "url", "scores_uit")
+
+
+def licht(s):
+    """Wat de overzichtspagina nodig heeft; de rest staat in web/fiche/<id>.json."""
+    out = {k: v for k, v in s.items() if k not in ("verslag", "extra_verslagen", "historiek", "aanbod", "fiche", "campussen")}
+    v = s["verslag"]
+    # werd de school in meerdere eenheden doorgelicht (extra_verslagen), dan tellen alle scores mee en geldt het
+    # strengste advies
+    alle = [v] + list(s.get("extra_verslagen") or [])
+    streng = {"ongunstig": 3, "gunstig_met_tekorten": 2, "gunstig": 1}
+    adviezen = [x.get("advies") for x in alle if x.get("advies") in streng]
+    out["verslag"] = {k: v.get(k) for k in LICHT_VERSLAG} | {
+        "advies": max(adviezen, key=streng.get) if adviezen else v.get("advies"),
+        "ratings": [{"sectie": r["sectie"], "criterium": r["criterium"], "score": r["score"]} for x in alle for r in x.get("ratings") or []],
+        "aantal_verslagen": len(alle),
+        "telling": aanbeveling_telling(v.get("aanbevelingen"))}
+    out["campussen"] = [{k: c[k] for k in ("adres", "lat", "lon", "hoofd", "partner")} for c in s["campussen"]]
+    out["website"] = (s.get("fiche") or {}).get("website")
+    return out
+
+
+def zwaar(s):
+    return {"id": s["id"], "verslag": s["verslag"] | {"telling": aanbeveling_telling(s["verslag"].get("aanbevelingen"))},
+            "extra_verslagen": s.get("extra_verslagen") or [],
+            "historiek": s.get("historiek") or [], "aanbod": s.get("aanbod") or [], "fiche": s.get("fiche") or {},
+            "campussen": [{"groepen": c.get("groepen") or [], "graden": c.get("graden") or [], "schoolnummers": c.get("schoolnummers") or []}
+                          for c in s["campussen"]]}
+
+
+def write_atomic(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+SO_AFSTAND = {"fiets_max_km": 20, "fiets_ok_km": 2.5, "km_opties": [5, 6, 8, 12, 16, 20], "km_standaard": 99}
+BAO_LIJST = {
+    "titel": "Lagere scholen in Gent", "kort": "Lagere school", "niveau": "bao",
+    "uitleg": "Alle lagere scholen in de stad Gent (officieel register van Onderwijsaanbod). De ranking weegt de doorlichting "
+              "en de afstand en veiligheid van de weg naar school; filter op net, onderwijsmethode en kleuterschool.",
+    "aanbod_label": None, "aanbod_uitleg": None,
+    "fiets_max_km": 5, "fiets_ok_km": 0.8, "km_opties": [1, 2, 3, 5], "km_standaard": 3,
+    # 86 scholen: enkel voor de dichtstbijzijnde wordt een echte route berekend, de rest blijft een schatting
+    "route_max": 30,
+}
+
+
 def main():
     vandaag = datetime.date.today()
     ok_info = load_ok_infomomenten()
-    out = {"gegenereerd": time.strftime("%Y-%m-%d"),
-           "fiets_kmu": FIETS_KMU, "penalty": PENALTY, "kas_penalty": KAS_PENALTY, "via_punten": VIA_PUNTEN,
-           "infomomenten_bron": OK_INFO_PAGINA, "lijsten": {}}
+    gebouwd = {}
+
+    def bouw(s):
+        if s["id"] not in gebouwd:
+            b = build_school(s)
+            koppel_infomomenten(b, s, ok_info, vandaag)
+            gebouwd[s["id"]] = b
+        return gebouwd[s["id"]]
+
+    lijsten = {}
     for key, L in LIJSTEN.items():
         log(f"=== {L['titel']}")
-        scholen = []
+        prof = stem_profiel if key == "stem" else iw_profiel
+        entries = []
         for s in L["scholen"]:
-            built = build_school(s, key)
-            koppel_infomomenten(built, s, ok_info, vandaag)
-            scholen.append(built)
-        out["lijsten"][key] = {k: L[k] for k in ("titel", "uitleg", "aanbod_label", "fiets_max_km")} | {"scholen": scholen}
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as f:
-        f.write("window.SCHOOL_DATA = ")
-        json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
-        f.write(";\n")
-    log("Geschreven:", OUT, f"({os.path.getsize(OUT) // 1024} kB)")
+            score, tags = prof(bouw(s)["aanbod"])
+            entries.append({"id": s["id"], "aanbod_score": score, "aanbod_richtingen": tags})
+        lijsten[key] = (SO_AFSTAND | {k: L[k] for k in ("titel", "kort", "uitleg", "aanbod_label", "aanbod_uitleg", "fiets_max_km")}
+                        | {"niveau": "so", "scholen": entries})
+
+    log(f"=== Interesses: alle secundaire scholen binnen {SO_STRAAL_M // 1000} km")
+    per_nr = {}
+    for key in ("stem", "iw"):
+        for s in LIJSTEN[key]["scholen"]:
+            for n in s["nummers"]:
+                per_nr.setdefault(n, s)
+    pool, gezien = [], set()
+    for n, rows in sorted(so_pool().items()):
+        try:
+            s = per_nr.get(n) or auto_so_def(n, rows)
+            if s["id"] in gezien:
+                continue
+            gezien.add(s["id"])
+            b = bouw(s)
+            # het register kan een vestiging dichtbij melden terwijl de campus voor de leerlingen ver ligt
+            # (bv. Dendermonde): zo'n school hoort niet in de lijsten "in Gent en omgeving"
+            if n not in per_nr and haversine(CENTRUM[0], CENTRUM[1], b["lat"], b["lon"]) > SO_STRAAL_M * 1.15:
+                log(f"   ({b['naam']}: campus {b['adres']} te ver van Gent, niet in de interesselijsten)")
+                del gebouwd[s["id"]]
+                continue
+            pool.append(b)
+        except Exception as e:   # één school met rare gegevens mag de rest niet tegenhouden
+            log(f"   ! school {n} overgeslagen: {type(e).__name__}: {e}")
+    for key, I in INTERESSES.items():
+        entries = []
+        for b in pool:
+            score, tags = interesse_profiel(b["aanbod"], I["regels"])
+            if score >= INTERESSE_MIN:
+                entries.append({"id": b["id"], "aanbod_score": score, "aanbod_richtingen": tags})
+        log(f"   {I['titel']}: {len(entries)} scholen")
+        lijsten[key] = SO_AFSTAND | {k: I[k] for k in ("titel", "kort", "uitleg", "aanbod_label", "aanbod_uitleg")} | {"niveau": "so", "scholen": entries}
+
+    log("=== Lagere scholen in Gent")
+    gedeeld, bao = {}, []
+    for e in bao_defs():
+        try:
+            b = build_bao(e, gedeeld)
+            gebouwd[b["id"]] = b
+            bao.append({"id": b["id"]})
+        except Exception as err:
+            log(f"   ! {e['naam']} overgeslagen: {type(err).__name__}: {err}")
+    lijsten["bao"] = BAO_LIJST | {"scholen": bao}
+
+    out = {"gegenereerd": time.strftime("%Y-%m-%d"), "formaat": FORMAAT, "versie": time.strftime("%Y%m%d%H%M%S"),
+           "fiets_kmu": FIETS_KMU, "wandel_kmu": WANDEL_KMU, "penalty": PENALTY, "kas_penalty": KAS_PENALTY, "via_punten": VIA_PUNTEN,
+           "infomomenten_bron": OK_INFO_PAGINA, "aanmelden_bao": AANMELDEN_BAO, "aanmelden_bao_info": AANMELDEN_BAO_INFO,
+           "niveaus": {"so": {"titel": "Middelbare school", "lijsten": [k for k in lijsten if lijsten[k]["niveau"] == "so"]},
+                       "bao": {"titel": "Lagere school", "lijsten": ["bao"]}},
+           "lijsten": lijsten,
+           "scholen": {i: licht(b) for i, b in gebouwd.items()}}
+    # data.js compact houden: de namen van onderdelen en criteria staan één keer in 'namen', een score is
+    # [onderdeel, criterium, score] met de plaats in die lijst (common.js zet ze terug om)
+    namen = {}
+    for sch in out["scholen"].values():
+        sch["verslag"]["ratings"] = [[namen.setdefault(r["sectie"], len(namen)), namen.setdefault(r["criterium"], len(namen)), r["score"]]
+                                     for r in sch["verslag"]["ratings"]]
+    out["namen"] = list(namen)
+    # eerst de fiches, dan data.js; elk bestand eerst naast het echte geschreven, zodat de webserver
+    # nooit een half bestand uitserveert. Fiches van scholen die er niet meer zijn, gaan daarna weg.
+    os.makedirs(FICHE_DIR, exist_ok=True)
+    for i, b in gebouwd.items():
+        write_atomic(os.path.join(FICHE_DIR, f"{i}.json"), json.dumps(zwaar(b), ensure_ascii=False, separators=(",", ":")))
+    write_atomic(OUT, "window.SCHOOL_DATA = " + json.dumps(out, ensure_ascii=False, separators=(",", ":")) + ";\n")
+    for name in os.listdir(FICHE_DIR):
+        if name.endswith(".json") and name[:-5] not in gebouwd:
+            os.remove(os.path.join(FICHE_DIR, name))
+    log("Geschreven:", OUT, f"({os.path.getsize(OUT) // 1024} kB) en {len(gebouwd)} fiches in {FICHE_DIR}")
 
 
 if __name__ == "__main__":

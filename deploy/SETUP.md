@@ -55,11 +55,32 @@ Het venster onthoudt de laatste instellingen in `deploy/deploy_config.json`, inc
 
 ## Wat er geüpload wordt
 
-`launcher.py`, `build_data.py`, `admin.py`, `README.md` en de map `web/` (inclusief de gegenereerde `web/data.js`).
+`launcher.py`, `build_data.py`, `admin.py`, `refresh.py`, `README.md` en de map `web/` (inclusief de gegenereerde `web/data.js` en de details per school in `web/fiche/`).
 
 `data/`, `deploy/deploy_config.json` en lokale hulpscripts blijven op deze pc. Op de Pi worden `data/cache/` en `data/stats.json` (de bezoekersstatistieken) niet overschreven.
 
-`pdftotext` is alleen nodig als je op de Pi zelf `python build_data.py` wilt draaien. Voor een gewone deploy volstaat de al gegenereerde `web/data.js`.
+De schooldata kan ook op de Pi zelf ververst worden (beheerpagina, of automatisch 's nachts). Elke deploy zet de schooldata van deze pc op de Pi (`web/data.js` en `web/fiche/`), ook als de Pi intussen zelf ververst heeft: de pc maakt de volledige versie (met pypdf), de Pi een lichte. Daarnaast wist de deploy de schooldata-cache op de Pi (`data/cache/`, behalve de routecache `route2/` en `names/`), zodat een volgende verversing daar alles opnieuw ophaalt. De pagina's laden hun scripts en `data.js` met `?v=<wijzigingstijd>` in de URL, en de fiches met de versie van de data: na een deploy toont geen browser of Cloudflare nog een oude kopie. Een verversing op de Pi duurt met ongeveer 190 scholen een kwartier tot een half uur, na een deploy langer omdat de cache daar dan leeg is. Daarvoor is `pdftotext` nodig op de Pi (`poppler-utils`, staat er al).
+
+## Eigen routeserver (BRouter)
+
+De knop **Install local BRouter** zet een eigen BRouter op de Pi. Fietsroutes worden dan op de Pi berekend, in minder dan een seconde, in plaats van aan te schuiven bij de gratis server brouter.de. Die is bij drukte traag en weigert dan soms aanvragen. De knop:
+
+- installeert Java 17 (`openjdk-17-jre-headless`), alleen als er nog geen Java is;
+- haalt BRouter 1.7.11 van GitHub en de kaart van Vlaanderen (`E0_N50.rd5`, ongeveer 80 MB) van brouter.de, in `/home/pi/brouter`;
+- installeert de dienst `brouter-local`. Die luistert alleen op `127.0.0.1:17777`, met maximaal 512 MB geheugen, en houdt geen requestlog bij, want daarin zouden coördinaten staan;
+- installeert `schoolvergelijk` opnieuw, zodat die de eigen server gebruikt. Antwoordt die niet, dan valt de site terug op brouter.de.
+
+brouter.de ververst de kaart wekelijks. Druk af en toe opnieuw op de knop: hij downloadt de kaart alleen als er een nieuwere is.
+
+Weghalen kan zo:
+
+```bash
+sudo systemctl disable --now brouter-local
+sudo rm /etc/systemd/system/brouter-local.service && sudo systemctl daemon-reload
+rm -rf ~/brouter
+```
+
+Daarna deploy je opnieuw. `sudo apt remove openjdk-17-jre-headless` haalt ook Java weg.
 
 ## Controles van het script
 
@@ -83,7 +104,7 @@ Then:      Block
 
 ## Wat er gelogd wordt
 
-`launcher.py` schrijft geen requestlogs: adressen en coördinaten horen niet in journald. Alleen start en stop van de dienst, eventuele opstartfouten, het opruimen van de routecache, API-fouten en inlogpogingen op `/admin` (gelukt of verkeerd wachtwoord, zonder IP-adres). Een API-fout wordt gelogd als pad, type fout en plaats in de code (bv. `API-fout /api/route: HTTPError (HTTP 502) in build_data.py:156`), nooit met de foutmelding zelf, want die kan een adres bevatten. De unit begrenst het journal tot 100 regels per 30 seconden.
+`launcher.py` schrijft geen requestlogs: adressen en coördinaten horen niet in journald. Alleen start en stop van de dienst, eventuele opstartfouten, het opruimen van de routecache, API-fouten en inlogpogingen op `/admin` (gelukt of verkeerd wachtwoord, zonder IP-adres). Een verversing van de schooldata geeft een regel bij de start en een bij het einde (`schooldata: klaar na 3 min 28 s`); het volledige verloop staat in `data/refresh.log`. Een API-fout wordt gelogd als pad, type fout en plaats in de code (bv. `API-fout /api/route: HTTPError (HTTP 502) in build_data.py:156`), nooit met de foutmelding zelf, want die kan een adres bevatten. De unit begrenst het journal tot 100 regels per 30 seconden.
 
 ## Handige commando's op de Pi
 

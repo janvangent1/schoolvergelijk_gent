@@ -25,7 +25,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 
 def admin_password_from_env() -> str:
@@ -293,11 +293,14 @@ class SiteData:
                         raw = f.read()
                     js = json.loads(raw[raw.index("{"):raw.rstrip().rstrip(";").rindex("}") + 1])
                     vandaag = date.today().isoformat()
+                    # sinds formaat 2 staat een school één keer in js["scholen"]; een lijst bevat enkel id's
+                    S = js.get("scholen") or {}
+                    naam = lambda e: (S.get(e["id"]) or e).get("naam", e["id"])
                     self.data = {
                         "lijsten": {k: L["titel"] for k, L in js["lijsten"].items()},
-                        "scholen": {f"{k}:{s['id']}": s["naam"] for k, L in js["lijsten"].items() for s in L["scholen"]},
+                        "scholen": {f"{k}:{e['id']}": naam(e) for k, L in js["lijsten"].items() for e in L["scholen"]},
                         "aantal": {k: len(L["scholen"]) for k, L in js["lijsten"].items()},
-                        "komend": sum(1 for L in js["lijsten"].values() for s in L["scholen"]
+                        "komend": sum(1 for s in (S.values() if S else (e for L in js["lijsten"].values() for e in L["scholen"]))
                                       for m in s.get("infomomenten") or [] if m.get("datum", "") >= vandaag),
                         "gegenereerd": js.get("gegenereerd"),
                     }
@@ -430,7 +433,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 tr.we td:first-child{color:var(--accent)}
 .scroll{overflow-x:auto}
 details summary{cursor:pointer;font-weight:650;font-size:15px} details[open] summary{margin-bottom:12px}
-.facts{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:13px} .facts span{color:var(--ink2)}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:13px} .facts>span{color:var(--ink2)}
 footer{color:var(--ink2);font-size:12px;margin-top:18px;line-height:1.6}
 #tip{position:fixed;z-index:9;pointer-events:none;background:var(--tipbg);border:1px solid var(--grid);border-radius:8px;padding:8px 10px;font-size:12.5px;box-shadow:0 6px 20px rgba(0,0,0,.18);min-width:140px}
 #tip b{display:block;font-weight:600;color:var(--ink2);margin-bottom:4px}
@@ -441,6 +444,18 @@ footer{color:var(--ink2);font-size:12px;margin-top:18px;line-height:1.6}
 .login input{font:inherit;font-size:16px;padding:9px 12px;border-radius:8px;border:1px solid var(--base);background:var(--page);color:var(--ink);width:100%;margin:10px 0}
 .login button{font:inherit;font-size:15px;padding:9px 18px;border-radius:8px;border:none;background:var(--accent);color:#fff;font-weight:650;cursor:pointer}
 .msg{color:var(--bad)}
+.acts{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;margin:14px 0 4px}
+.acts form{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0}
+.btn{font:inherit;font-size:13.5px;padding:7px 14px;border-radius:8px;border:1px solid var(--grid);background:var(--card);color:var(--ink);cursor:pointer}
+.btn.main{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:650}
+.btn:disabled{opacity:.5;cursor:default}
+select{font:inherit;font-size:13.5px;padding:6px 8px;border-radius:8px;border:1px solid var(--base);background:var(--page);color:var(--ink)}
+pre.log{background:var(--page);border:1px solid var(--grid);border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.5;overflow:auto;max-height:340px;margin:10px 0 0;white-space:pre-wrap;word-break:break-word}
+.busy{color:var(--accent);font-weight:600;margin:12px 0 0}
+.warn{border-left:3px solid #f2a600;padding:2px 0 2px 12px;margin:14px 0 0;font-size:13px}
+.changes{margin:6px 0 0;padding-left:18px;font-size:13px} .changes li{margin:2px 0}
+.sec{margin-top:16px} .sec>b{font-size:13px}
+.ok{color:var(--good)} .ko{color:var(--bad)}
 @media (max-width:560px){body{padding:14px 10px 30px} h1{font-size:19px} .kpis{grid-template-columns:1fr 1fr;gap:8px} .kpi{padding:12px} .kpi .v{font-size:24px}
  .card{padding:14px 12px 12px} nav a{padding:6px 9px} .cc{padding-left:28px} .rank .l{max-width:140px}}
 """
@@ -604,7 +619,84 @@ def login_html(message: str = "", form: bool = True) -> str:
 <p class="sub">Statistieken · alleen voor beheer</p>{msg}{login}</div>""")
 
 
-def stats_html(s: dict, period: str, site: dict, server: dict, today: date | None = None) -> str:
+AUTO_LABELS = {0: "uit", 1: "elke dag", 2: "om de 2 dagen", 3: "om de 3 dagen", 7: "elke week",
+               14: "om de 2 weken", 30: "om de 30 dagen"}
+
+
+def duration(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    return f"{m} min {s} s" if m else f"{s} s"
+
+
+def when(iso: str) -> str:
+    try:
+        dt = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return "?"
+    return f"{day_name(dt.date(), long=dt.year != date.today().year)} {dt:%H:%M}"
+
+
+def refresh_html(r: dict, site: dict) -> str:
+    """Het blok 'Schooldata': nu verversen, automatisch verversen, en wat de laatste keer veranderde."""
+    running, runs = r.get("running"), r.get("runs") or []
+    last = runs[0] if runs else None
+    try:
+        gen = day_name(date.fromisoformat(site.get("gegenereerd") or ""), long=True)
+    except ValueError:
+        gen = "?"
+    if last:
+        result = (f"<span class='ok'>gelukt</span> in {duration(last.get('duur', 0))}" if last.get("ok")
+                  else f"<span class='ko'>mislukt</span>: {html.escape(last.get('melding') or '?')}")
+        last_text = f"{when(last.get('start'))} · {html.escape(last.get('reden', ''))} · {result}"
+    else:
+        last_text = "nog niet vanaf deze pagina"
+    days = r.get("auto_days") or 0
+    nxt = r.get("next")
+    auto_text = AUTO_LABELS.get(days, f"om de {days} dagen") + (f", om 2 uur 's nachts · volgende keer: {day_name(nxt.date())} om 2:00" if days and nxt else "")
+    facts = [("Gegevens van", gen), ("Laatste verversing", last_text), ("Automatisch", auto_text)]
+    body = "<div class='facts'>" + "".join(f"<span>{k}</span><div>{v}</div>" for k, v in facts) + "</div>"
+
+    if running:
+        started = datetime.fromtimestamp(running["start"])
+        lines = "\n".join(r.get("lines") or ["(starten…)"])
+        body += (f"<p class='busy'>Bezig sinds {started:%H:%M} ({html.escape(running.get('reden', ''))})… "
+                 f"Dit duurt meestal enkele minuten; de pagina volgt vanzelf.</p><pre class='log'>{html.escape(lines)}</pre>"
+                 "<script>setTimeout(()=>{if(document.visibilityState==='visible')location.reload()},5000)</script>")
+
+    options = "".join(f"<option value='{d}'{' selected' if d == days else ''}>{t}</option>" for d, t in AUTO_LABELS.items())
+    body += f"""<div class="acts">
+<form method="post" action="/admin"><input type="hidden" name="actie" value="verversen"><button class="btn main"{' disabled' if running else ''}>Nu verversen</button></form>
+<form method="post" action="/admin"><input type="hidden" name="actie" value="planning"><label for="dagen">Automatisch verversen</label>
+<select id="dagen" name="dagen">{options}</select><button class="btn">Bewaren</button></form></div>
+<p class="note">Haalt opnieuw op wat kan veranderen: studieaanbod, campussen, de lijst met doorlichtingsverslagen en de infomomenten.
+De site blijft intussen gewoon werken; de nieuwe gegevens verschijnen pas als alles binnen is. Lukt het niet, dan blijven de vorige staan.</p>"""
+
+    if last and not running:
+        if last.get("nieuwer"):
+            items = "".join(f"<li>{html.escape(x)}</li>" for x in last["nieuwer"])
+            body += (f"<div class='warn'><b>Nieuwer doorlichtingsverslag gevonden</b><ul class='changes'>{items}</ul>"
+                     "De scores gebruiken nog het verslag dat in <code>build_data.py</code> gekozen is (<code>verslag=</code>). "
+                     "Pas het daar aan en deploy opnieuw om het nieuwe verslag te gebruiken.</div>")
+        if last.get("onbereikbaar"):
+            n = last["onbereikbaar"]
+            body += f"<p class='warn'>{n} bron{'nen waren' if n > 1 else ' was'} niet bereikbaar; daarvoor is de vorige versie gebruikt.</p>"
+        if last.get("ok"):
+            ch = last.get("wijzigingen") or []
+            items = "".join(f"<li>{html.escape(x)}</li>" for x in ch)
+            body += (f"<div class='sec'><b>Wat veranderde bij de laatste verversing</b><ul class='changes'>{items}</ul></div>" if ch
+                     else "<p class='note' style='margin-top:14px'>Bij de laatste verversing veranderde er niets.</p>")
+    if len(runs) > 1:
+        rows = "".join(f"<tr><td>{when(x.get('start'))}</td><td>{html.escape(x.get('reden', ''))}</td>"
+                       f"<td>{'<span class=ok>gelukt</span>' if x.get('ok') else '<span class=ko>mislukt</span>'}</td>"
+                       f"<td class='n'>{duration(x.get('duur', 0))}</td><td class='n'>{len(x.get('wijzigingen') or [])}</td></tr>" for x in runs)
+        body += ("<details class='sec'><summary>Eerdere verversingen</summary><div class='scroll'><table><tr><th>Wanneer</th><th>Hoe</th>"
+                 f"<th>Resultaat</th><th class='n'>Duur</th><th class='n'>Scholen gewijzigd</th></tr>{rows}</table></div></details>")
+    if r.get("log"):
+        body += f"<details class='sec'><summary>Verloop van de laatste verversing</summary><pre class='log'>{html.escape(chr(10).join(r['log']))}</pre></details>"
+    return card("Schooldata verversen", body)
+
+
+def stats_html(s: dict, period: str, site: dict, server: dict, refresh: dict | None = None, today: date | None = None) -> str:
     today = today or date.today()
     visitors, visits, bots = s.get("visitors", {}), s.get("visits", {}), s.get("bots", {})
     agents, daily = s.get("agents", {}), s.get("daily", {})
@@ -756,7 +848,6 @@ def stats_html(s: dict, period: str, site: dict, server: dict, today: date | Non
     facts = [
         ("Draait sinds", f"{server.get('started', '?')} ({up_text})"),
         ("Routecache", f"{num(server.get('cache_files', 0))} bestanden · {num(server.get('cache_mb', 0), 1)} MB · gewist na {server.get('cache_days', '?')} dagen"),
-        ("Schooldata opgehaald", site.get("gegenereerd") or "?"),
         ("Scholen", " · ".join(f"{html.escape(lijsten.get(k, k))}: {n}" for k, n in aantal.items()) or "?"),
         ("Komende infomomenten", num(int(site.get("komend") or 0))),
         ("Python", html.escape(platform.python_version())),
@@ -781,13 +872,14 @@ def stats_html(s: dict, period: str, site: dict, server: dict, today: date | Non
     shown = f"{day_name(date.fromisoformat(days[0]))} – {day_name(today)}" if span > 1 else day_name(today)
     since_text = f"gegevens sinds {first_day.day} {MONTHS[first_day.month - 1]} {first_day.year}"
     body = f"""<div class="wrap">
-<header><div><h1>Woar stéék ek mijne klêne op schol · statistieken</h1><div class="sub">{shown} · {since_text} · bijgewerkt {time.strftime('%H:%M')} · <a href="/index.html">naar de site</a></div></div>
+<header><div><h1>Woar stéék ek mijne klêne op schol · statistieken</h1><div class="sub">{shown} · {since_text} · bijgewerkt {time.strftime('%H:%M')} · <a href="#schooldata">schooldata verversen</a> · <a href="/index.html">naar de site</a></div></div>
 <div class="tools"><nav>{nav}</nav><form method="post" action="/admin" class="out"><input type="hidden" name="actie" value="uitloggen"><button>Uitloggen</button></form></div></header>
 <div class="kpis">{kpi_html}</div>
 {visit_card}{route_card}
 <h3>Wanneer</h3>{when}
 <h3>Wat wordt er bekeken</h3>{what}
 <h3>Toestellen</h3>{who}
+<h3 id="schooldata">Schooldata</h3>{refresh_html(refresh, site) if refresh is not None else ''}
 <h3>Server</h3>{server_card}
 {table_html}
 <footer>Bezoekers worden anoniem geteld: per dag een versleutelde code die de volgende dag niet meer te herkennen is, geen IP-adressen.

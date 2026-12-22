@@ -19,20 +19,37 @@
 <section class="card welcome" id="welcome" aria-live="polite"></section>
 <section class="card viewpanel" id="bezoek" data-view="bezoeken" hidden>
   <div class="card-head">
-    <h2>Infomomenten en opendeurdagen</h2>
+    <h2 id="bezoekTitel">Infomomenten en opendeurdagen</h2>
     <span class="muted small" id="bezoekBron"></span>
   </div>
-  <p class="muted small">Komende momenten waarop je de scholen uit deze lijst kan bezoeken. Data komen van Onderwijskiezer (ingebracht door de CLB’s) en, als daar niets staat, van de schoolwebsite. Check altijd even de school zelf: data kunnen wijzigen.</p>
+  <p class="muted small" id="bezoekIntro">Komende momenten waarop je de scholen uit deze lijst kan bezoeken. Data komen van Onderwijskiezer (ingebracht door de CLB’s) en, als daar niets staat, van de schoolwebsite. Check altijd even de school zelf: data kunnen wijzigen.</p>
+  <div class="filters kfilters" id="kFilters">
+    <label>Scholen <select id="k_wie">
+      <option value="filter">binnen de filters van de ranking</option>
+      <option value="alle">alle scholen van de lijst</option>
+      <option value="short">enkel mijn shortlist</option>
+    </select></label>
+    <label>Soort <select id="k_soort">
+      <option value="">alle momenten</option>
+      <option value="opendeurdag">opendeurdagen</option>
+      <option value="infoavond">infoavonden en -momenten</option>
+    </select></label>
+    <button type="button" class="ghost" id="k_ics">📅 Deze momenten in je agenda (.ics)</button>
+    <span class="muted small" id="k_count"></span>
+  </div>
   <div id="kalender" class="kalender"></div>
 </section>
 <main id="main" class="needs-origin">
 
-<div class="viewpanel" data-view="ranking">
+<div class="viewpanel rank-layout" data-view="ranking">
+<div class="rank-main">
 <section class="card controls" aria-label="Gewichten en filters">
-  <div class="ctl-title">Wat vind je belangrijk? <span class="muted">Schuif de gewichten, dan herrekent de ranking.</span></div>
+  <details class="ctl-det" id="ctlDet" open>
+  <summary><span class="ctl-title">Wat vind je belangrijk?</span> <span class="muted ctl-hint">Schuif de gewichten, dan herrekent de ranking.</span><span class="muted small ctl-sum" id="ctlSum"></span></summary>
+  <div class="ctl-body">
   <div class="sliders" id="sliders"></div>
   <div class="filters">
-    <label class="qsl">Kwaliteit van de fietsroute telt
+    <label class="qsl"><span id="qLbl">Kwaliteit van de fietsroute telt</span>
       <span class="muted small">alleen afstand</span>
       <input type="range" id="w_q" min="0" max="2" step="0.25">
       <span class="muted small">zwaar</span>
@@ -40,59 +57,61 @@
     </label>
   </div>
   <div class="filters">
-    <label>Max. fietsafstand <select id="f_km"><option value="99">alle</option><option value="5">≤ 5 km</option><option value="6">≤ 6 km</option><option value="8">≤ 8 km</option><option value="12">≤ 12 km</option><option value="16">≤ 16 km</option><option value="20">≤ 20 km</option></select></label>
+    <span class="fgrp">Welke scholen:</span>
+    <label id="f_km_lbl">Max. fietsafstand <select id="f_km"></select></label>
+    <label class="f-bao" hidden>Net <select id="f_net"></select></label>
+    <label class="f-bao" hidden>Methode <select id="f_meth"></select></label>
+    <label class="f-bao" hidden><input type="checkbox" id="f_kl"> enkel met kleuterschool op dezelfde plek</label>
     <label id="f_tech_l"><input type="checkbox" id="f_tech" checked> toon technische scholen</label>
     <label id="f_a_l"><input type="checkbox" id="f_a"> enkel scholen zonder B-stroom</label>
     <label id="f_g1_l" hidden><input type="checkbox" id="f_g1"> enkel scholen met een eigen 1ste graad</label>
     <label><input type="checkbox" id="f_old" checked> toon scholen met enkel een oud verslag</label>
     <button id="resetBtn" class="ghost">Standaard­gewichten</button>
   </div>
+  </div>
+  </details>
 </section>
 
 <section class="card">
   <div class="card-head">
-    <h2>Ranking</h2>
+    <h2>Ranking <span class="muted small" id="rankCount"></span></h2>
     <div class="legend" id="rankLegend"></div>
   </div>
-  <p class="muted small">Elke balk is de totaalscore (0–100). De gekleurde stukken tonen hoeveel elk criterium bijdraagt. Klik een school om ze op de kaart te tonen, of op <b>Fiche →</b> voor alle details. Vink 2 tot 4 scholen aan om ze naast elkaar te zetten. Grijze scholen met <b>≈</b> bij de afstand: hun fietsroute wordt nog berekend, dus afstand en score zijn voorlopig een schatting.</p>
+  <p class="muted small rank-help">Elke balk is de totaalscore (0–100). De gekleurde stukken tonen hoeveel elk criterium bijdraagt. Klik een school om ze op de kaart te tonen, of op <b>Fiche →</b> voor alle details. Vink 2 tot 4 scholen aan om ze naast elkaar te zetten. Grijze scholen met <b>≈</b> bij de afstand: hun route is (nog) niet berekend, dus afstand en score zijn een schatting.</p>
   <div id="ranking" class="ranking" role="table" aria-label="Ranking van scholen"></div>
 </section>
+</div>
 
-<section class="card" id="shortlistCard" hidden>
-  <div class="card-head">
-    <h2>Shortlist</h2>
-    <button type="button" id="shortClear" class="ghost">Shortlist wissen</button>
-  </div>
-  <p class="muted small">De aangevinkte scholen naast elkaar, met de huidige gewichten en filters.</p>
-  <div class="short-wrap" id="shortlist"></div>
-</section>
-
-<section class="grid2">
+<aside class="rank-side" aria-label="Kaart en geselecteerde school">
   <div class="card mapcard">
     <div class="card-head">
-      <h2>Fietsroute <span id="mapTitle" class="muted"></span></h2>
-      <div class="maptoggles">
+      <div class="seg-ctl" role="group" aria-label="Wat toont de kaart">
+        <button type="button" data-mapmode="route" class="on">Route</button>
+        <button type="button" data-mapmode="alle">Alle scholen</button>
+      </div>
+      <div class="maptoggles" id="routeToggles">
         <label><input type="checkbox" id="t_all"> alle routes in kleur</label>
-        <label><input type="checkbox" id="t_kas" checked> kasseien/onverhard</label>
+        <label><input type="checkbox" id="t_kas" checked> kasseien</label>
       </div>
     </div>
+    <div class="muted small map-title" id="mapTitle"></div>
     <div id="map"></div>
     <div class="legend route-legend" id="mapLegend"></div>
   </div>
   <div class="card detail" id="detail"></div>
-</section>
+</aside>
 </div>
 
 <div class="viewpanel" data-view="vergelijking" hidden>
 <section class="card">
-  <div class="card-head"><h2>Fietsroutes vergeleken</h2><div class="legend" id="routeLegend2"></div></div>
+  <div class="card-head"><h2 id="rbTitel">Fietsroutes vergeleken</h2><div class="legend" id="routeLegend2"></div></div>
   <p class="muted small">Gesorteerd op <b>fietsroutescore</b>: die combineert afstand en kwaliteit via de <i>gevoelsafstand</i>. Elke meter telt mee, maar een meter op een rustige straat telt ×1,3, op een drukkere weg ×2, op een hoofdweg zonder fietspad ×3, en kasseien +0,2 (bij standaardinstelling van de schuif hierboven). Een korte route wint dus, tenzij ze over slechte wegen gaat. Reistijd aan 14 km/u.</p>
   <div id="routeBars" class="routebars"></div>
 </section>
 
 <section class="card">
   <div class="card-head"><h2>Inspectie-oordelen per criterium</h2><div class="legend" id="levelLegend"></div></div>
-  <p class="muted small">Recentste doorlichting. Bij de onderwijsleerpraktijk is het gemiddelde genomen over de onderzochte vakken. Welke vakken onderzocht werden, verschilt per school (zie de fiche). <b>STEM/techniek</b> = gemiddelde over de onderzochte wiskunde-, wetenschaps-, technologie- en technische onderdelen.</p>
+  <p class="muted small">Recentste doorlichting. Bij de onderwijsleerpraktijk is het gemiddelde genomen over de onderzochte vakken. Welke vakken onderzocht werden, verschilt per school (zie de fiche).<span id="noteStem"> <b>STEM/techniek</b> = gemiddelde over de onderzochte wiskunde-, wetenschaps-, technologie- en technische onderdelen.</span></p>
   <div class="matrix-wrap"><table id="matrix" class="matrix"></table></div>
 </section>
 
@@ -105,9 +124,10 @@
   <div class="card notes">
     <h2>Hoe lees je dit?</h2>
     <ul>
-      <li><b>Inspectieoordeel</b>: de doorlichting gebruikt een schaal van 4 niveaus (beneden, benadert, volgens, overstijgt de verwachting). De score is het gemiddelde van alle beoordeelde criteria, herschaald naar 0–100, met +8 voor een <i>gunstig advies</i>, 0 voor <i>gunstig met tekorten</i> en −20 voor een <i>ongunstig advies</i>. Scholen met enkel een ouder verslag (ander formaat, zonder schaal) krijgen een neutrale score: de mediaan van de scholen met een nieuw verslag in deze lijst, nu <span id="noteNeutral"></span> (<span id="noteNeutralNeg"></span> bij een ongunstig advies). Zo scoort een school die lang niet doorgelicht is als een doorsnee school, niet lager.</li>
+      <li><b>Inspectieoordeel</b>: de doorlichting gebruikt een schaal van 4 niveaus (beneden, benadert, volgens, overstijgt de verwachting). De score is het gemiddelde van alle beoordeelde criteria, herschaald naar 0–100, met +8 voor een <i>gunstig advies</i>, 0 voor <i>gunstig met tekorten</i> en −20 voor een <i>ongunstig advies</i>. Verslagen van 2018–2023 geven die niveaus enkel in de samenvattende tabel achteraan het verslag; die wordt mee uitgelezen. Scholen met enkel een ouder verslag (van vóór 2018, zonder schaal) krijgen een neutrale score: de mediaan van de andere scholen in deze lijst, nu <span id="noteNeutral"></span> (8 punten minder bij een beperkt gunstig advies, <span id="noteNeutralNeg"></span> bij een ongunstig advies). Zo scoort een school die lang niet doorgelicht is als een doorsnee school, niet lager.</li>
       <li id="noteAanbod"></li>
-      <li><b>Fietsroute</b>: route volgens BRouter (profiel <i>trekking</i>, mijdt drukke wegen). Waar de doorsteek over het terrein van AZ Sint-Lucas korter uitkomt, wordt die gebruikt. De score volgt de gevoelsafstand: ≤ 2,5 km = 100, <span id="noteMax"></span> km of meer = 0.</li>
+      <li><b>Fietsroute</b>: route volgens BRouter (profiel <i>trekking</i>, mijdt drukke wegen). Waar de doorsteek over het terrein van AZ Sint-Lucas korter uitkomt, wordt die gebruikt. De score volgt de gevoelsafstand: ≤ <span id="noteOk"></span> km = 100, <span id="noteMax"></span> km of meer = 0.</li>
+      <li id="noteBao" hidden><b>Lagere scholen</b>: de reistijd is te voet (4,5 km/u) over dezelfde route. De echte route wordt berekend voor de 30 dichtstbijzijnde scholen; voor de andere blijft de afstand een schatting (≈). Net, onderwijsmethode en kleuterschool komen uit het officiële register van Onderwijsaanbod.</li>
       <li>Een doorlichting is een momentopname. Elke school wordt op <i>andere</i> vakken onderzocht. Een ongunstig advies betekent dat de school onder externe begeleiding moet werken aan tekorten, niet dat ze sluit.</li>
       <li>Wegtypes komen uit OpenStreetMap en kunnen onvolledig zijn. Fiets de route zeker eens samen.</li>
       <li><b>Infomomenten en opendeurdagen</b>: overgenomen van Onderwijskiezer en, als die bron niets vermeldt, van de schoolwebsite. Ontbrekende of gewijzigde data komen voor; kijk daarom ook op de website van de school.</li>
@@ -117,8 +137,21 @@
 </section>
 </div>
 </main>
-<footer class="muted small" id="foot"></footer>
 </div>
+<div class="shortbar" id="shortBar" hidden></div>
+<dialog class="short-dlg" id="shortDlg" aria-labelledby="shortTitle">
+  <div class="card-head">
+    <h2 id="shortTitle">Shortlist vergelijken</h2>
+    <div class="short-actions">
+      <button type="button" id="shortIcs" class="ghost">Bezoekmomenten in agenda</button>
+      <button type="button" id="shortClear" class="ghost">Shortlist wissen</button>
+      <button type="button" id="shortClose" class="ghost" aria-label="Sluiten">✕</button>
+    </div>
+  </div>
+  <p class="muted small">De aangevinkte scholen naast elkaar, met de huidige gewichten en filters.</p>
+  <div class="short-wrap" id="shortlist"></div>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <div id="tip" class="tip" role="tooltip" hidden></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="data.js"></script>
