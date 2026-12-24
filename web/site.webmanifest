@@ -1,7 +1,7 @@
 {
-  "name": "Woar stéék ek mijne klêne op schol",
-  "short_name": "Klêne op schol",
-  "description": "Scholen in Gent vergelijken op kwaliteit en fietsroute",
+  "name": "Waar doe ik mijn kind op school?",
+  "short_name": "Schoolkeuze",
+  "description": "Lagere en middelbare scholen in Vlaanderen en Brussel vergelijken op kwaliteit en route",
   "lang": "nl",
   "start_url": "/",
   "display": "standalone",

@@ -415,7 +415,7 @@
    *  (zonder einduur 2 uur lang); zonder uur: een hele dag. */
   SV.ics = (items) => {
     const now = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
-    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Woar steek ek mijne klene op schol//NL", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", ...VTZ];
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Waar doe ik mijn kind op school//NL", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", ...VTZ];
     items.forEach(({ s, m }) => {
       const soort = SV.INFO_SOORT[m.soort] || m.soort || "Bezoek";
       const web = s.website || (s.fiche && s.fiche.website) || "";
@@ -606,13 +606,13 @@
       `<a class="niv${!SV.needChoice && SV.niveau === n ? " on" : ""}" href="index.html?lijst=${SV.niveau === n ? active : SV.lijstVoor(n)}">${SV.esc(N.titel)}</a>`).join("");
     const tabs = SV.needChoice || SV.isBao ? "" : `<span class="tabs-lbl muted small">Interesse:</span>` + D.niveaus.so.lijsten.map((k) =>
       `<a class="tab${active === k ? " on" : ""}" href="index.html?lijst=${k}${tabQ}" title="${SV.esc(D.lijsten[k].titel)}">${SV.esc(D.lijsten[k].kort)}</a>`).join("");
-    const tagline = SV.needChoice ? "lagere en middelbare scholen in Vlaanderen vergelijken"
-      : SV.isBao ? "lagere scholen in Vlaanderen vergelijken" : "middelbare scholen in Vlaanderen vergelijken";
+    const tagline = SV.needChoice ? "Lagere en middelbare scholen in Vlaanderen en Brussel vergelijken"
+      : SV.isBao ? "Lagere scholen in Vlaanderen en Brussel vergelijken" : "Middelbare scholen in Vlaanderen en Brussel vergelijken";
     el.innerHTML = `
       <div class="top">
         <div>
-          <h1 class="sitename">Woar stéék ek mijne klêne op schol</h1>
-          <div class="tagline muted small">Gents voor: waar doe ik mijn kind op school? · ${tagline}</div>
+          <h1 class="sitename">Waar doe ik mijn kind op school?</h1>
+          <div class="tagline muted small">${tagline}</div>
           <nav class="niveaus" aria-label="Soort school">${niveaus}</nav>
           ${tabs ? `<nav class="tabs" aria-label="Interesse">${tabs}</nav>` : ""}
         </div>

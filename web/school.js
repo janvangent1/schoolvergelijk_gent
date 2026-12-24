@@ -23,7 +23,7 @@
     return;
   }
   const relevant = new Set((s.aanbod_richtingen || []).map((x) => x.replace(" (2e graad)", "")));
-  document.title = s.naam + " – Woar stéék ek mijne klêne op schol";
+  document.title = s.naam + " – Waar doe ik mijn kind op school?";
   // lagere school: geen infomomenten of studieaanbod, wel methode, kleuterschool en aanmelden
   const DELEN = BAO ? ["school", "route", "doorlichting"] : ["bezoek", "route", "doorlichting", "aanbod"];
   const DEEL_LABEL = { bezoek: "Bezoeken", school: "School & aanmelden", route: BAO ? "Route" : "Fietsroute", doorlichting: "Doorlichting", aanbod: "Aanbod" };

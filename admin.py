@@ -605,7 +605,7 @@ def login_html(message: str = "", form: bool = True) -> str:
     msg = f'<p class="msg">{html.escape(message)}</p>' if message else ""
     login = ('<form method="post" action="/admin"><input type="password" name="password" placeholder="Wachtwoord" '
              'autocomplete="current-password" autofocus><button>Inloggen</button></form>') if form else ""
-    return page("Schoolvergelijk · beheer", f"""<div class="card login"><h1>Woar stéék ek mijne klêne op schol</h1>
+    return page("Schoolvergelijk · beheer", f"""<div class="card login"><h1>Waar doe ik mijn kind op school?</h1>
 <p class="sub">Statistieken · alleen voor beheer</p>{msg}{login}</div>""")
 
 
@@ -867,7 +867,7 @@ def stats_html(s: dict, period: str, site: dict, server: dict, refresh: dict | N
     shown = f"{day_name(date.fromisoformat(days[0]))} – {day_name(today)}" if span > 1 else day_name(today)
     since_text = f"gegevens sinds {first_day.day} {MONTHS[first_day.month - 1]} {first_day.year}"
     body = f"""<div class="wrap">
-<header><div><h1>Woar stéék ek mijne klêne op schol · statistieken</h1><div class="sub">{shown} · {since_text} · bijgewerkt {time.strftime('%H:%M')} · <a href="#schooldata">schooldata verversen</a> · <a href="/index.html">naar de site</a></div></div>
+<header><div><h1>Waar doe ik mijn kind op school? · statistieken</h1><div class="sub">{shown} · {since_text} · bijgewerkt {time.strftime('%H:%M')} · <a href="#schooldata">schooldata verversen</a> · <a href="/index.html">naar de site</a></div></div>
 <div class="tools"><nav>{nav}</nav><form method="post" action="/admin" class="out"><input type="hidden" name="actie" value="uitloggen"><button>Uitloggen</button></form></div></header>
 <div class="kpis">{kpi_html}</div>
 {visit_card}{route_card}

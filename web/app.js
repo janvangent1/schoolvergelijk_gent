@@ -9,7 +9,7 @@
   const { D, COMP, RCATS, LV, ADV, esc, fmt, mean, bindTip, advBadge } = SV;
   const LJ = SV.L;
   const BAO = SV.isBao;
-  document.title = SV.needChoice ? "Woar stéék ek mijne klêne op schol" : `${LJ.titel} – Woar stéék ek mijne klêne op schol`;
+  document.title = SV.needChoice ? "Waar doe ik mijn kind op school?" : `${LJ.titel} – Waar doe ik mijn kind op school?`;
 
   // ---------- controls opbouwen
   document.getElementById("lijstUitleg").textContent = SV.needChoice ? "" : LJ.uitleg;

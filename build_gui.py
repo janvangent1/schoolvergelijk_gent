@@ -58,7 +58,7 @@ def fmt_n(n: int) -> str:
 class BuildGui:
     def __init__(self) -> None:
         self.win = tk.Tk()
-        self.win.title("Schooldata bouwen – Woar stéék ek mijne klêne op schol")
+        self.win.title("Schooldata bouwen – Waar doe ik mijn kind op school?")
         self.win.geometry("1100x820")
         self.win.minsize(900, 600)
         self.q: queue.Queue = queue.Queue()

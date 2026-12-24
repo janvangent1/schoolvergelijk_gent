@@ -1,8 +1,8 @@
-# Woar stéék ek mijne klêne op schol
+# Waar doe ik mijn kind op school?
 
-*Gents voor: waar doe ik mijn kind op school?*
+*Lagere en middelbare scholen in Vlaanderen en Brussel vergelijken.*
 
-Een kleine webapp die scholen in heel Vlaanderen (en de Nederlandstalige scholen in Brussel) vergelijkt; ze begon in Gent. Op de startpagina kies je **lagere school** of **middelbare school**; bij de middelbare school kies je daarna de interesse van je kind. Je geeft je eigen adres in. De app combineert dan tot één ranking:
+Een kleine webapp die scholen in heel Vlaanderen (en de Nederlandstalige scholen in Brussel) vergelijkt. Ze begon in Gent, toen nog als *Woar stéék ek mijne klêne op schol*. Op de startpagina kies je **lagere school** of **middelbare school**; bij de middelbare school kies je daarna de interesse van je kind. Je geeft je eigen adres in. De app combineert dan tot één ranking:
 
 - **het oordeel van de onderwijsinspectie** uit het recentste doorlichtingsverslag;
 - **het studieaanbod** dat past bij de gekozen interesse (enkel middelbaar);
