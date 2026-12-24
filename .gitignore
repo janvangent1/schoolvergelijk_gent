@@ -15,3 +15,10 @@ data/*.tmp
 data/*.broken-*
 web/*.tmp
 web/fiche/*.tmp
+
+# gegenereerde schooldata (heel Vlaanderen): niet in git, de deploy brengt ze van de pc naar de Pi
+web/data.js
+web/fiche/
+web/regio/
+data/*.log
+data/geen_verversen

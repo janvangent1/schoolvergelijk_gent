@@ -6,7 +6,22 @@
   const { D, COMP, RCATS, LV, LV_SHORT, ADV, esc, fmt, mean, bindTip, advBadge } = SV;
   const LJ = SV.L;
   const BAO = SV.isBao;
-  const s = LJ.scholen.find((x) => x.id === SV.params.get("id")) || LJ.scholen[0];
+  const id = SV.params.get("id");
+  /** Doorlichtingstekst, verslagen, aanbod en contact staan per school in fiche/<id>.json. Daar staat ook de school
+   *  zelf (licht) en haar plaats in de lijsten: zo werkt de fiche ook voor een school buiten de regio rond het adres. */
+  const fiche = fetch(`fiche/${encodeURIComponent(id || "")}.json?v=${encodeURIComponent(D.versie || D.gegenereerd || "")}`)
+    .then((res) => { if (!res.ok) throw new Error(res.statusText); return res.json(); })
+    .catch((e) => { console.warn("fiche niet geladen", e); return null; });
+  SV.needChoice = false; // de fiche toont altijd een school
+  SV.start(() => fiche.then(main));
+  function main(z) {
+  if (z && z.licht && !LJ.scholen.some((x) => x.id === id)) SV.voegToe(z.licht, (z.lijsten || {})[SV.lijstKey] || { id });
+  const s = LJ.scholen.find((x) => x.id === id);
+  if (!s) {
+    document.getElementById("hdr").innerHTML = "";
+    document.querySelector("main, .viz-root, body").insertAdjacentHTML("afterbegin", `<p style="padding:2em">Deze school staat niet (meer) in de lijst. <a href="index.html">Terug naar het overzicht</a>.</p>`);
+    return;
+  }
   const relevant = new Set((s.aanbod_richtingen || []).map((x) => x.replace(" (2e graad)", "")));
   document.title = s.naam + " – Woar stéék ek mijne klêne op schol";
   // lagere school: geen infomomenten of studieaanbod, wel methode, kleuterschool en aanmelden
@@ -28,8 +43,19 @@
   ];
 
   // ---------- render
+  /** Afstand in vogelvlucht (km) als de school verder ligt dan de scholen rond het adres, anders null. */
+  function verKm() {
+    const o = SV.origin();
+    return s.buitenRegio && o ? SV.hav(o.lat, o.lon, s.lat, s.lon) / 1000 : null;
+  }
   function scoresHtml() {
     const e = s.est ? "≈ " : "";
+    const ver = verKm();
+    if (ver != null) // geen rang of fietsroute: de school staat niet in de ranking rond het adres
+      return `
+          <div><b>–</b><span>niet in je ranking (verder dan ${SV.straalKm()} km)</span></div>
+          ${COMP.filter((c) => c.key !== "fiets").map((c) => `<div><b><i class="sw" style="background:var(${c.color})"></i>${fmt({ insp: s.sInsp, aanbod: s.sAanbod }[c.key])}</b><span>${esc(c.label)}</span></div>`).join("")}
+          <div><b>${fmt(ver, 0)} km</b><span>in vogelvlucht van je adres</span></div>`;
     return `
           <div><b>#${s.rank} · ${fmt(s.total)}</b><span>rang · totaalscore</span></div>
           ${COMP.map((c) => `<div><b><i class="sw" style="background:var(${c.color})"></i>${c.key === "fiets" ? e : ""}${fmt({ insp: s.sInsp, aanbod: s.sAanbod, fiets: s.sFiets }[c.key])}</b><span>${esc(c.label)}</span></div>`).join("")}
@@ -107,7 +133,7 @@
       </section>
 
       ${BAO ? "" : `<section class="card viewpanel" id="aanbod" data-deel="aanbod">
-        <div class="card-head"><h2>Studieaanbod &amp; campussen</h2><span class="muted small">gemarkeerd = relevant voor ${esc(LJ.aanbod_label)}</span></div>
+        <div class="card-head"><h2>Studieaanbod &amp; campussen</h2>${LJ.aanbod_label ? `<span class="muted small">gemarkeerd = relevant voor ${esc(LJ.aanbod_label)}</span>` : ""}</div>
         ${renderAanbod()}
       </section>`}`;
     const cs = document.getElementById("campusSel");
@@ -163,9 +189,11 @@
         <div><span>Onderwijsnet</span>${esc(s.net)}${f.onderwijsnet ? ` <span class="muted small">(${esc(f.onderwijsnet)})</span>` : ""}</div>
       </div>
       <h3>Aanmelden en inschrijven</h3>
-      <p>Voor een lagere school in Gent meld je je kind eerst centraal aan, in de aanmeldperiode, via
+      ${s.gent ? `<p>Voor een lagere school in Gent meld je je kind eerst centraal aan, in de aanmeldperiode, via
         <a href="${esc(D.aanmelden_bao)}" target="_blank" rel="noopener">Kies een school regio Gent</a>. Meer uitleg:
-        <a href="${esc(D.aanmelden_bao_info)}" target="_blank" rel="noopener">stad.gent</a>.</p>
+        <a href="${esc(D.aanmelden_bao_info)}" target="_blank" rel="noopener">stad.gent</a>.</p>`
+        : `<p>In veel gemeenten meld je je kind eerst aan, in een vaste periode en via één website voor de scholen van de buurt; elders schrijf je
+        rechtstreeks in bij de school. Vraag het aan de school, of lees de <a href="${esc(D.aanmelden_info)}" target="_blank" rel="noopener">uitleg op vlaanderen.be</a>.</p>`}
       <p>Een rondleiding of infomoment vraag je bij de school zelf${web ? `: <a href="${esc(web)}" target="_blank" rel="noopener">${esc(f.website)}</a>` : ""}${f.telefoon ? ` of via ${esc(f.telefoon)}` : ""}.</p>
       <h3>${s.campussen.length > 1 ? "Vestigingen" : "Vestiging"}</h3>
       <ul class="aanb">${vest}</ul>`;
@@ -285,6 +313,7 @@
   async function loadRoute() {
     const o = SV.origin();
     const ci = state.ci;
+    if (verKm() != null) { renderRoute(); return; } // geen fietsroute van tientallen km vragen aan brouter.de
     let r = SV.route(s, ci);
     // meteen tonen wat er al is (de route zonder straatnamen komt van de overzichtspagina)
     state.route = r;
@@ -311,6 +340,10 @@
     const r = state.route;
     const c = s.campussen[state.ci];
     const o = SV.origin();
+    if (verKm() != null) {
+      body.innerHTML = `<p class="muted">Deze school ligt ${fmt(verKm(), 0)} km in vogelvlucht van ${esc(o.label)}, verder dan de ${SV.straalKm()} km van de ranking. Daarom wordt er geen ${BAO ? "route" : "fietsroute"} berekend.</p>`;
+      return;
+    }
     if (!r) {
       body.innerHTML = state.loading
         ? `<p class="muted">Route berekenen vanaf ${esc(o.label)}… (dit kan bij een drukke routeserver een minuut duren)</p>`
@@ -435,18 +468,14 @@
     const a = e.target.closest("a.to-route");
     if (a) { state.ci = +a.dataset.ci; showDeel("route"); loadRoute(); }
   });
-  /** Doorlichtingstekst, verslagen, aanbod en contact staan per school in fiche/<id>.json (data.js blijft zo klein). */
-  async function loadFiche() {
-    try {
-      const res = await fetch(`fiche/${encodeURIComponent(s.id)}.json?v=${encodeURIComponent(SV.D.versie || SV.D.gegenereerd || "")}`);
-      if (!res.ok) throw new Error(res.statusText);
-      const z = await res.json();
+  function loadFiche() {
+    if (z) {
       ["verslag", "extra_verslagen", "historiek", "aanbod", "fiche"].forEach((k) => { if (z[k] !== undefined) s[k] = z[k]; });
       (z.campussen || []).forEach((c, i) => { if (s.campussen[i]) Object.assign(s.campussen[i], c); });
-    } catch (e) {
-      console.warn("fiche niet geladen", e);
+    } else {
       s.fiche = s.fiche || { website: s.website };
     }
+    return Promise.resolve();
   }
   SV.needChoice = false; // de fiche toont altijd een school
   SV.renderHeader(SV.lijstKey, onOrigin);
@@ -454,4 +483,5 @@
     if (SV.updateGate()) { render(); loadRoute(); }
     SV.ensureRoutes(onOrigin);
   });
+  }
 })();

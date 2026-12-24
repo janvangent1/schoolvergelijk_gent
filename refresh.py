@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 AUTO_CHOICES = (0, 1, 2, 3, 7, 14, 30)   # 0 = uit
 AUTO_HOUR = 2                            # om 2 uur 's nachts ...
 AUTO_UNTIL = 6                           # ... of, als de Pi toen uit stond of de klok verspringt, tot 6 uur
-MAX_SECONDS = 90 * 60                    # daarna wordt het proces gestopt (±190 scholen: meestal 20 à 40 minuten)
+MAX_SECONDS = 14 * 3600                  # daarna wordt het proces gestopt (heel Vlaanderen: een verversing duurt uren)
 KEEP_RUNS = 12
 NEWER_PREFIX = "NIEUWER VERSLAG: "
 
@@ -46,8 +46,26 @@ def read_fiche(fiche_dir: str, sid: str) -> dict:
 
 def summarize(js: dict | None, fiche_dir: str | None = None) -> dict:
     """Per school wat een verversing kan veranderen: in welke lijsten ze staat, aanbod, verslagen en
-    infomomenten. Aanbod en verslagen staan in web/fiche/<id>.json, de rest in data.js."""
+    infomomenten. Sinds formaat 3 staat alles per school in web/fiche/<id>.json (ook de lijsten en de lichte
+    gegevens); data.js bevat enkel de lijsten zelf."""
     js = js or {}
+    if (js.get("formaat") or 0) >= 3:
+        titel = {k: L.get("kort") or L.get("titel") or k for k, L in (js.get("lijsten") or {}).items()}
+        out = {}
+        for fn in os.listdir(fiche_dir) if fiche_dir and os.path.isdir(fiche_dir) else []:
+            if not fn.endswith(".json"):
+                continue
+            z = read_fiche(fiche_dir, fn[:-5])
+            s = z.get("licht") or {}
+            out[fn[:-5]] = {
+                "naam": s.get("naam", fn[:-5]),
+                "lijsten": {titel.get(k, k) for k in z.get("lijsten") or {}},
+                "aanbod": set(z.get("aanbod") or []),
+                "verslagen": {h.get("id") for h in z.get("historiek") or []},
+                "momenten": {(m.get("datum"), m.get("tijd") or "", m.get("soort") or "") for m in s.get("infomomenten") or []},
+                "campussen": len(s.get("campussen") or []),
+            }
+        return out
     lists = {}
     for key, L in (js.get("lijsten") or {}).items():
         for e in L.get("scholen") or []:
@@ -128,6 +146,7 @@ class Refresher:
         self.running: dict | None = None          # {"start", "reden"} zolang er een verversing loopt
         self.lines: collections.deque = collections.deque(maxlen=400)
         self._gen = (None, None)                  # (mtime van data.js, datum 'gegenereerd')
+        self.enabled = True                       # False op de Pi (launcher.py --no-refresh): daar wordt niet ververst
 
     # ---------- bewaren
     def _save(self) -> None:
@@ -148,6 +167,8 @@ class Refresher:
 
     # ---------- verversen
     def start(self, reden: str) -> bool:
+        if not self.enabled:
+            return False
         with self.lock:
             if self.running:
                 return False
@@ -248,6 +269,8 @@ class Refresher:
             self.start("automatisch")
 
     def start_scheduler(self) -> None:
+        if not self.enabled:
+            return
         def loop():
             while True:
                 time.sleep(30)
@@ -259,6 +282,8 @@ class Refresher:
 
     # ---------- voor de beheerpagina
     def status(self) -> dict:
+        if not self.enabled:
+            return {"uit": True}
         with self.lock:
             return {
                 "running": dict(self.running) if self.running else None,

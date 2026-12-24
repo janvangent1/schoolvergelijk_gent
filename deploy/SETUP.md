@@ -55,11 +55,11 @@ Het venster onthoudt de laatste instellingen in `deploy/deploy_config.json`, inc
 
 ## Wat er geüpload wordt
 
-`launcher.py`, `build_data.py`, `admin.py`, `refresh.py`, `README.md` en de map `web/` (inclusief de gegenereerde `web/data.js` en de details per school in `web/fiche/`).
+`launcher.py`, `build_data.py`, `admin.py`, `refresh.py`, `README.md` en de map `web/`, met de gegenereerde schooldata: `web/data.js`, en de duizenden bestanden in `web/regio/` (scholen per kaarttegel) en `web/fiche/` (details per school). Die laatste twee gaan als één archief naar de Pi; daar worden ze naast de live mappen uitgepakt en in één keer omgewisseld. Bouw de schooldata dus eerst op deze pc (`python build_data.py`, zie de README); ze zit niet in git.
 
 `data/`, `deploy/deploy_config.json` en lokale hulpscripts blijven op deze pc. Op de Pi worden `data/cache/` en `data/stats.json` (de bezoekersstatistieken) niet overschreven.
 
-De schooldata kan ook op de Pi zelf ververst worden (beheerpagina, of automatisch 's nachts). Elke deploy zet de schooldata van deze pc op de Pi (`web/data.js` en `web/fiche/`), ook als de Pi intussen zelf ververst heeft: de pc maakt de volledige versie (met pypdf), de Pi een lichte. Daarnaast wist de deploy de schooldata-cache op de Pi (`data/cache/`, behalve de routecache `route2/` en `names/`), zodat een volgende verversing daar alles opnieuw ophaalt. De pagina's laden hun scripts en `data.js` met `?v=<wijzigingstijd>` in de URL, en de fiches met de versie van de data: na een deploy toont geen browser of Cloudflare nog een oude kopie. Een verversing op de Pi duurt met ongeveer 190 scholen een kwartier tot een half uur, na een deploy langer omdat de cache daar dan leeg is. Daarvoor is `pdftotext` nodig op de Pi (`poppler-utils`, staat er al).
+**Op de Pi wordt de schooldata niet ververst.** De site bevat alle scholen van Vlaanderen; een build duurt uren en gebeurt op deze pc. De dienst start met `--no-refresh`, en de deploy zet ook `data/geen_verversen` op de Pi (zo staat verversen ook uit bij een oudere dienst). De beheerpagina toont dan enkel de datum van de gegevens. Nieuwe gegevens: op de pc opnieuw bouwen en deployen. De pagina's laden hun scripts en `data.js` met `?v=<wijzigingstijd>` in de URL, en de regio's en fiches met de versie van de data: na een deploy toont geen browser of Cloudflare nog een oude kopie.
 
 ## Eigen routeserver (BRouter)
 

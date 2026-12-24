@@ -3,6 +3,9 @@
   "use strict";
   const SV = window.SV;
   if (!SV || !SV.D) { document.body.innerHTML = "<p style='padding:2em'>data.js ontbreekt – draai eerst <code>python build_data.py</code>.</p>"; return; }
+  // eerst de scholen rond het adres laden (web/regio/), dan de pagina opbouwen
+  SV.start(main);
+  function main() {
   const { D, COMP, RCATS, LV, ADV, esc, fmt, mean, bindTip, advBadge } = SV;
   const LJ = SV.L;
   const BAO = SV.isBao;
@@ -20,7 +23,7 @@
     + (LJ.km_opties || [5, 6, 8, 12, 16, 20]).map((k) => `<option value="${k}">≤ ${k} km</option>`).join("");
   kmSel.value = String(LJ.km_standaard ?? 99);
   if (!kmSel.value) kmSel.value = "99";
-  document.getElementById("f_km_lbl").firstChild.textContent = BAO ? "Afstand " : "Max. fietsafstand ";
+  document.getElementById("f_km_lbl").firstChild.textContent = "Afstand ";
   if (BAO) document.getElementById("qLbl").textContent = "Kwaliteit van de route telt";
   // filters voor de lagere school: net, onderwijsmethode, kleuterschool
   const opts = (vals) => [...new Set(vals.filter(Boolean))].sort((a, b) => a.localeCompare(b, "nl"));
@@ -49,8 +52,8 @@
   document.getElementById("noteNeutral").textContent = fmt(SV.neutralInsp);
   document.getElementById("noteNeutralNeg").textContent = fmt(SV.clamp(SV.neutralInsp - 20));
   const noteA = document.getElementById("noteAanbod");
-  noteA.hidden = BAO;
-  noteA.innerHTML = BAO ? "" : LJ.aanbod_uitleg || "";
+  noteA.hidden = !SV.heeftAanbod;
+  noteA.innerHTML = SV.heeftAanbod ? LJ.aanbod_uitleg || "" : "";
   document.getElementById("noteBao").hidden = !BAO;
   document.getElementById("noteStem").hidden = !SV.stemLike;
 
@@ -194,7 +197,7 @@
         ${cell("Rang", schools.map((s) => s.rank != null ? "#" + s.rank : "buiten filter"))}
         ${cell("Totaalscore", schools.map((s) => fmt(s.total)))}
         ${cell("Inspectie", schools.map((s) => fmt(s.sInsp)))}
-        ${BAO ? "" : cell(esc(LJ.aanbod_label), schools.map((s) => fmt(s.sAanbod)))}
+        ${SV.heeftAanbod ? cell(esc(LJ.aanbod_label), schools.map((s) => fmt(s.sAanbod))) : ""}
         ${cell(BAO ? "Afstand" : "Fietsroute", schools.map((s) => SV.kmLabel(s)))}
         ${cell("Gevoelsafstand", schools.map((s) => s.gevoel != null ? (s.est ? "≈ " : "") + fmt(s.gevoel, 1) + " km" : "–"))}
         ${cell("Afgescheiden fietspad", schools.map((s) => s.r ? fmt(s.r.aandeel.afgescheiden) + " %" : "–"))}
@@ -335,14 +338,15 @@
         <div><b>${fmt(s.sInsp)}</b><span>inspectiescore</span></div>
         <div><b>${s.koMean ? fmt(s.koMean, 1) : "–"}</b><span>kwaliteitsontw. (1–4)</span></div>
         <div><b>${s.olpMean ? fmt(s.olpMean, 1) : "–"}</b><span>onderwijspraktijk (1–4)</span></div>
-        ${BAO ? `<div><b>${esc(s.methode || "geen")}</b><span>onderwijsmethode</span></div>` : `<div><b>${fmt(s.sAanbod)}</b><span>${esc(LJ.aanbod_label)}</span></div>`}
+        ${BAO ? `<div><b>${esc(s.methode || "geen")}</b><span>onderwijsmethode</span></div>` : SV.heeftAanbod ? `<div><b>${fmt(s.sAanbod)}</b><span>${esc(LJ.aanbod_label)}</span></div>` : ""}
       </div>
       ${sects.length ? `<h3>Beoordelingen</h3><div class="sectlist">${sects.map((x) => `<div><span class="t">${SV.STEM_SECT.test(x) ? "🔬 " : ""}${esc(x)}</span><span class="minis">${minis(x)}</span></div>`).join("")}</div>`
         : v.id ? `<div class="infobox">Verslag van ${esc(v.datum || "?")} in het oude formaat, zonder schaalscores.</div>`
         : `<div class="infobox">Geen doorlichtingsverslag gevonden; de school krijgt de neutrale score.</div>`}
       ${BAO ? `<h3>School</h3><div class="chips">${[s.net, SV.methodeLabel(s), SV.KLEUTER[s.kleuter]].filter(Boolean).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>
-        <p class="muted small">Aanmelden voor een school in Gent gaat centraal via <a href="${esc(D.aanmelden_bao)}" target="_blank" rel="noopener">Kies een school regio Gent</a>.</p>`
-      : `<h3>Relevante richtingen</h3>
+        <p class="muted small">${s.gent ? `Aanmelden voor een school in Gent gaat centraal via <a href="${esc(D.aanmelden_bao)}" target="_blank" rel="noopener">Kies een school regio Gent</a>.`
+          : `Vraag de school of je je kind eerst moet aanmelden, en via welke website (<a href="${esc(D.aanmelden_info)}" target="_blank" rel="noopener">uitleg op vlaanderen.be</a>).`}</p>`
+      : !SV.heeftAanbod ? renderBezoekDetail(s) : `<h3>Relevante richtingen</h3>
       <div class="chips">${(s.aanbod_richtingen || []).map((t) => `<span class="chip stem">${esc(t)}</span>`).join("") || '<span class="muted">geen</span>'}</div>
       ${renderBezoekDetail(s)}`}
       <a class="bigbtn" href="${SV.schoolUrl(s.id)}">Volledige fiche: doorlichting, ${BAO ? "route, vestigingen, inschrijven" : "routebeschrijving, campussen, aanbod"} →</a>`;
@@ -509,12 +513,16 @@
     document.getElementById("bezoekBron").innerHTML = "";
     const methodes = {};
     LJ.scholen.forEach((s) => { if (s.methode) (methodes[s.methode] ||= []).push(s); });
+    const gent = LJ.scholen.some((s) => s.gent);
     document.getElementById("kalender").innerHTML = `
-      <p>Voor een lagere school in Gent meld je je kind eerst <b>centraal aan</b>, in de aanmeldperiode, via
-        <a href="${esc(D.aanmelden_bao)}" target="_blank" rel="noopener">Kies een school regio Gent</a>. Je geeft er meerdere scholen op in volgorde van voorkeur;
-        daarna krijg je een school toegewezen en schrijf je in. Broers en zussen en kinderen van personeel krijgen voorrang in een eigen, eerdere periode.</p>
-      <p>Uitleg over de data en de regels: <a href="${esc(D.aanmelden_bao_info)}" target="_blank" rel="noopener">stad.gent: aanmelden en inschrijven in het basisonderwijs</a>.
-        Een rondleiding of infomoment vraag je bij de school zelf (zie de website op de fiche).</p>
+      <p>In veel steden en gemeenten meld je je kind voor een lagere school eerst <b>aan</b>, in een vaste aanmeldperiode en via
+        één website voor alle scholen van de buurt. Je geeft er meerdere scholen op in volgorde van voorkeur; daarna krijg je een
+        school toegewezen en schrijf je in. Broers en zussen en kinderen van personeel krijgen voorrang in een eigen, eerdere periode.
+        Elders schrijf je rechtstreeks in bij de school. Vraag het aan de school, of lees de
+        <a href="${esc(D.aanmelden_info)}" target="_blank" rel="noopener">uitleg op vlaanderen.be</a>.</p>
+      ${gent ? `<p>Voor een school in <b>Gent</b> gaat het aanmelden via <a href="${esc(D.aanmelden_bao)}" target="_blank" rel="noopener">Kies een school regio Gent</a>
+        (<a href="${esc(D.aanmelden_bao_info)}" target="_blank" rel="noopener">uitleg op stad.gent</a>).</p>` : ""}
+      <p>Een rondleiding of infomoment vraag je bij de school zelf (zie de website op de fiche).</p>
       <p class="muted small">De regels en periodes kunnen elk jaar wijzigen: kijk altijd op de officiële site. Methodescholen in deze lijst: ${Object.entries(methodes).sort().map(([m, a]) => `${esc(m)} (${a.length})`).join(", ") || "geen"}.</p>`;
   }
   /** De momenten die de Bezoeken-tab toont, volgens de keuzes bovenaan die tab. */
@@ -677,4 +685,5 @@
     }
   }
   SV.ensureRoutes(onOrigin);
+  }
 })();

@@ -273,7 +273,8 @@ class Stats:
 
 
 class SiteData:
-    """Namen van lijsten en scholen uit web/data.js, opnieuw ingelezen als het bestand wijzigt."""
+    """Namen van lijsten en scholen uit web/regio/overzicht.json (geschreven door build_data.py), opnieuw ingelezen
+    als het bestand wijzigt. De scholen zelf staan per regio in web/regio/; dit bestand is enkel voor de server."""
 
     def __init__(self, path: str):
         self.path = path
@@ -290,23 +291,12 @@ class SiteData:
             if mtime != self.mtime:
                 try:
                     with open(self.path, encoding="utf-8") as f:
-                        raw = f.read()
-                    js = json.loads(raw[raw.index("{"):raw.rstrip().rstrip(";").rindex("}") + 1])
-                    vandaag = date.today().isoformat()
-                    # sinds formaat 2 staat een school één keer in js["scholen"]; een lijst bevat enkel id's
-                    S = js.get("scholen") or {}
-                    naam = lambda e: (S.get(e["id"]) or e).get("naam", e["id"])
-                    self.data = {
-                        "lijsten": {k: L["titel"] for k, L in js["lijsten"].items()},
-                        "scholen": {f"{k}:{e['id']}": naam(e) for k, L in js["lijsten"].items() for e in L["scholen"]},
-                        "aantal": {k: len(L["scholen"]) for k, L in js["lijsten"].items()},
-                        "komend": sum(1 for s in (S.values() if S else (e for L in js["lijsten"].values() for e in L["scholen"]))
-                                      for m in s.get("infomomenten") or [] if m.get("datum", "") >= vandaag),
-                        "gegenereerd": js.get("gegenereerd"),
-                    }
+                        js = json.load(f)
+                    self.data = {k: js.get(k) or d for k, d in
+                                 (("lijsten", {}), ("scholen", {}), ("aantal", {}), ("komend", 0), ("gegenereerd", None))}
                     self.mtime = mtime
-                except (OSError, ValueError, KeyError) as e:
-                    print(f"admin: data.js niet te lezen: {type(e).__name__}", flush=True)
+                except (OSError, ValueError) as e:
+                    print(f"admin: overzicht.json niet te lezen: {type(e).__name__}", flush=True)
             return self.data
 
 
@@ -638,6 +628,11 @@ def when(iso: str) -> str:
 
 def refresh_html(r: dict, site: dict) -> str:
     """Het blok 'Schooldata': nu verversen, automatisch verversen, en wat de laatste keer veranderde."""
+    if r.get("uit"):
+        return card("Schooldata", "<div class='facts'><span>Gegevens van</span><div>"
+                    + html.escape(site.get("gegenereerd") or "?") + "</div></div>"
+                    "<p class='note'>Op deze server wordt de schooldata niet ververst: de gegevens van alle scholen in Vlaanderen "
+                    "worden op de pc gebouwd (dat duurt uren) en met de deploy op deze server gezet.</p>")
     running, runs = r.get("running"), r.get("runs") or []
     last = runs[0] if runs else None
     try:

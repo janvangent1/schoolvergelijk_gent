@@ -39,7 +39,7 @@ import build_data as B  # noqa: E402
 import refresh as R  # noqa: E402
 
 STATS = A.Stats(os.path.join(ROOT, "data", "stats.json"))
-SITE = A.SiteData(os.path.join(WEB, "data.js"))
+SITE = A.SiteData(os.path.join(WEB, "regio", "overzicht.json"))
 LOGIN = A.Login()
 REFRESH = R.Refresher(ROOT, os.path.join(ROOT, "data"), os.path.join(WEB, "data.js"))
 PAGES = {"/": "index", "/index.html": "index", "/school.html": "school"}
@@ -268,7 +268,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         actie = (form.get("actie") or [""])[0]
         if actie in ("verversen", "planning"):
             # alleen met een geldige sessie; de cookie is SameSite=Strict, dus een andere site kan dit niet sturen
-            if not LOGIN.session_ok(self.headers.get("Cookie", "")):
+            if not LOGIN.session_ok(self.headers.get("Cookie", "")) or not REFRESH.enabled:
                 return self._redirect("/admin")
             if actie == "verversen":
                 REFRESH.start("met de hand")
@@ -397,12 +397,17 @@ def main():
     ap.add_argument("--strict-port", action="store_true", help="stoppen als de poort bezet is i.p.v. een andere te kiezen")
     ap.add_argument("--rebuild", action="store_true", help="data opnieuw ophalen voor het starten")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--no-refresh", action="store_true",
+                    help="de schooldata hier niet verversen (de Pi: de data komt met de deploy van de pc)")
     ap.add_argument("--cache-days", type=float, default=7,
                     help="berekende routes ouder dan zoveel dagen wissen (0 = nooit wissen)")
     args = ap.parse_args()
+    # op de Pi zet de deploy dit bestand: daar komt de schooldata enkel van de pc (de build duurt uren)
+    REFRESH.enabled = not (args.no_refresh or os.path.exists(os.path.join(ROOT, "data", "geen_verversen")))
 
     data_js = os.path.join(WEB, "data.js")
     if args.rebuild or not os.path.exists(data_js):
+        print("Let op: de data van alle scholen in Vlaanderen bouwen duurt enkele uren (de downloads blijven in data/cache).")
         print("Data ophalen (dit duurt een paar minuten)...")
         cmd = [sys.executable, os.path.join(ROOT, "build_data.py")] + (["--fresh"] if args.rebuild else [])
         subprocess.run(cmd, check=True)

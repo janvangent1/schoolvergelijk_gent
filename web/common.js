@@ -4,14 +4,14 @@
   const D = window.SCHOOL_DATA;
   const SV = (window.SV = { D });
   if (!D) return;
-  // scores staan compact in data.js: [onderdeel, criterium, score] als plaatsen in D.namen
-  if (D.namen) {
-    for (const s of Object.values(D.scholen)) {
-      const v = s.verslag;
-      if (v && v.ratings && v.ratings.length && Array.isArray(v.ratings[0]))
-        v.ratings = v.ratings.map(([a, b, c]) => ({ sectie: D.namen[a], criterium: D.namen[b], score: c }));
-    }
-  }
+  D.scholen = {};   // komt per regio uit web/regio/ (SV.start)
+  // scores staan compact: [onderdeel, criterium, score] als plaatsen in D.namen
+  const unpack = (s) => {
+    const v = s.verslag;
+    if (D.namen && v && v.ratings && v.ratings.length && Array.isArray(v.ratings[0]))
+      v.ratings = v.ratings.map(([a, b, c]) => ({ sectie: D.namen[a], criterium: D.namen[b], score: c }));
+    return s;
+  };
 
   // ---------- thema
   const root = document.documentElement;
@@ -48,13 +48,18 @@
     const saved = localStorage.getItem(`${LIJST_KEY}::${niveau}`);
     return D.lijsten[saved] ? saved : D.niveaus[niveau].lijsten[0];
   };
-  // Een lijst bevat enkel id's en de score voor het aanbod; de school zelf staat één keer in D.scholen.
-  SV.L.scholen = SV.L.scholen.map((e) => Object.assign({}, D.scholen[e.id], e)).filter((s) => s.naam);
+  // De scholen van de lijst komen pas na het laden van de regio rond het adres (SV.start); een lijst bevat per
+  // school enkel het id en de score voor het aanbod, de school zelf staat één keer in D.scholen.
+  SV.L.scholen = [];
+  SV.heeftAanbod = !SV.isBao && !!SV.L.aanbod_label;   // "Alle middelbare scholen": zonder aanbodscore
 
   // ---------- constanten
   SV.COMP = SV.isBao ? [
     { key: "insp", label: "Inspectie­oordeel", color: "--series-1", def: 45 },
     { key: "fiets", label: "Weg naar school (afstand × kwaliteit)", color: "--series-3", def: 55 },
+  ] : !SV.heeftAanbod ? [
+    { key: "insp", label: "Inspectie­oordeel", color: "--series-1", def: 50 },
+    { key: "fiets", label: "Fietsroute (afstand × kwaliteit)", color: "--series-3", def: 50 },
   ] : [
     { key: "insp", label: "Inspectie­oordeel", color: "--series-1", def: 40 },
     { key: "aanbod", label: SV.L.aanbod_label, color: "--series-2", def: 25 },
@@ -243,7 +248,7 @@
   /** "4,2 km · 18′", met ≈ ervoor als het een schatting is. */
   SV.kmLabel = (s) => (s.km == null ? "–" : `${s.est ? "≈ " : ""}${SV.fmt(s.km, 1)} km · ${s.minuten}′${SV.isBao ? " te voet" : ""}`);
   SV.updateGate = () => {
-    const ok = SV.ready() && !SV.needChoice;
+    const ok = SV.ready() && !SV.needChoice && SV.L.scholen.length > 0;
     document.body.classList.toggle("no-origin", !ok);
     document.body.classList.toggle("choose", !!SV.needChoice);
     if (!ok) SV.renderWelcome();
@@ -258,8 +263,8 @@
       const so = D.niveaus.so.lijsten.map((k) => `<a class="chip pickchip" href="index.html?lijst=${k}">${SV.esc(D.lijsten[k].kort)}</a>`).join("");
       el.innerHTML = `<h2>Wat zoek je?</h2>
         <div class="choice">
-          <a class="choicebtn" href="index.html?lijst=bao"><b>Lagere school</b><span>${D.lijsten.bao.scholen.length} lagere scholen in de stad Gent: doorlichting, afstand te voet of met de fiets, net, onderwijsmethode en kleuterschool.</span></a>
-          <div class="choicebtn"><a href="index.html?lijst=${SV.lijstVoor("so")}"><b>Middelbare school</b><span>Middelbare scholen in Gent en omgeving: doorlichting, studieaanbod voor wat je kind graag doet en de fietsroute.</span></a>
+          <a class="choicebtn" href="index.html?lijst=bao"><b>Lagere school</b><span>${SV.fmt(D.lijsten.bao.aantal)} lagere scholen in Vlaanderen en Brussel: doorlichting, afstand te voet of met de fiets, net, onderwijsmethode en kleuterschool.</span></a>
+          <div class="choicebtn"><a href="index.html?lijst=${SV.lijstVoor("so")}"><b>Middelbare school</b><span>${SV.fmt((D.aantal_scholen || {}).so)} middelbare scholen in Vlaanderen en Brussel: doorlichting, studieaanbod voor wat je kind graag doet en de fietsroute.</span></a>
             <div class="chips">Interesse: ${so}</div></div>
         </div>
         <p class="muted small">Je kan later altijd wisselen bovenaan de pagina.</p>`;
@@ -272,7 +277,13 @@
       el.innerHTML = `<h2>Geef eerst je adres in</h2>
         <p>De ranking houdt rekening met de ${SV.isBao ? "weg" : "fietsroute"} van bij jou thuis naar elke school: de afstand, de reistijd en hoe veilig de route is.
         Vul daarom eerst rechtsboven je adres in (straat, huisnummer, gemeente) en klik op <b>Bereken</b>.
-        De ranking verschijnt meteen, met een geschatte afstand; de echte fietsroutes komen er de eerste keer in 1 à 3 minuten bij.</p>${privacy}`;
+        De ranking verschijnt meteen, met een geschatte afstand; de echte fietsroutes komen er de eerste keer in 1 à 3 minuten bij.
+        Je ziet de scholen binnen ${SV.straalKm()} km van je adres, overal in Vlaanderen en Brussel.</p>${privacy}`;
+    } else if (SV.laadFout) {
+      el.innerHTML = `<h2>De scholen konden niet geladen worden</h2><p>Probeer de pagina opnieuw te laden. (${SV.esc(SV.laadFout)})</p>`;
+    } else if (!SV.L.scholen.length) {
+      el.innerHTML = `<h2>Geen scholen gevonden</h2><p>Er staan geen scholen uit deze lijst binnen ${SV.straalKm()} km van <b>${SV.esc(o.label)}</b>.
+        Kies een andere interesse bovenaan, of kijk of het adres klopt.</p>`;
     }
   };
   SV.hasServer = location.protocol.startsWith("http");
@@ -489,15 +500,68 @@
     s.old = !s.scored;
     s.jaar = (s.verslag.datum || "").slice(-4);
   };
-  SV.L.scholen.forEach(SV.derive);
-  // Neutraal = de mediaan van de scholen mét een nieuw verslag in deze lijst: een school die lang niet
-  // doorgelicht is, scoort dan als een doorsnee school, niet lager. −8 bij een beperkt gunstig advies (gunstig
-  // met tekorten), −20 bij een ongunstig advies.
-  SV.neutralInsp = SV.median(SV.L.scholen.filter((s) => s.scored).map((s) => s.sInsp)) ?? 45;
+  // Neutraal = de mediaan van de scholen mét een nieuw verslag in deze lijst (over heel Vlaanderen, berekend bij
+  // het bouwen van de data): een school die lang niet doorgelicht is, scoort dan als een doorsnee school, niet
+  // lager. −8 bij een beperkt gunstig advies (gunstig met tekorten), −20 bij een ongunstig advies.
+  SV.neutralInsp = SV.L.neutraal ?? 45;
   SV.OLD_ADV = { gunstig: 0, gunstig_met_tekorten: -8, ongunstig: -20 };
-  SV.L.scholen.forEach((s) => {
+  const afwerken = (s) => {
+    SV.derive(s);
     if (!s.scored) s.sInsp = SV.clamp(SV.neutralInsp + (SV.OLD_ADV[s.verslag.advies] || 0));
-  });
+    return s;
+  };
+
+  // ---------- scholen rond het adres laden
+  // De scholen staan per tegel in web/regio/<niveau>_<tegel>.json. De pagina laadt enkel de tegels binnen de
+  // straal rond het vertrekadres (middelbaar 25 km, lager 10 km) en houdt de scholen binnen die straal.
+  SV.tegelsVoor = (o) => {
+    const T = D.tegels && D.tegels[SV.niveau];
+    if (!T || !o) return [];
+    const [gl, gn] = T.grootte, r = T.straal_km;
+    const dLat = r / 111.2, dLon = r / (111.2 * Math.cos((o.lat * Math.PI) / 180));
+    const have = new Set(T.bestanden), out = [];
+    for (let i = Math.floor((o.lat - dLat) / gl); i <= Math.floor((o.lat + dLat) / gl); i++)
+      for (let j = Math.floor((o.lon - dLon) / gn); j <= Math.floor((o.lon + dLon) / gn); j++)
+        if (have.has(`${i}_${j}`)) out.push(`${i}_${j}`);
+    return out;
+  };
+  SV.straalKm = () => (D.tegels && D.tegels[SV.niveau] ? D.tegels[SV.niveau].straal_km : 25);
+  SV.geladen = null;   // de tegels die nu geladen zijn ("" = geen)
+  async function laad() {
+    const o = SV.origin();
+    const keys = SV.needChoice || !SV.hasServer ? [] : SV.tegelsVoor(o);
+    const v = encodeURIComponent(D.versie || D.gegenereerd || "");
+    const delen = await Promise.all(keys.map(async (k) => {
+      const res = await fetch(`regio/${SV.niveau}_${k}.json?v=${v}`);
+      if (!res.ok) throw new Error(`regio ${k}: ${res.status}`);
+      return res.json();
+    }));
+    const entries = [];
+    delen.forEach((d) => {
+      Object.assign(D.scholen, d.scholen);
+      (d.lijsten[SV.lijstKey] || []).forEach((e) => entries.push(e));
+    });
+    Object.values(D.scholen).forEach(unpack);
+    const R = SV.straalKm() * 1000;
+    SV.L.scholen = entries.map((e) => Object.assign({}, D.scholen[e.id], e))
+      .filter((s) => s.naam && o && SV.hav(o.lat, o.lon, s.lat, s.lon) <= R)
+      .map(afwerken);
+    SV.geladen = keys.join(",");
+  }
+  /** Een school uit haar fiche toevoegen (de fiche van een school buiten de geladen regio). */
+  SV.voegToe = (licht, entry) => {
+    if (!licht || SV.L.scholen.some((s) => s.id === licht.id)) return SV.L.scholen.find((s) => s.id === licht?.id);
+    D.scholen[licht.id] = unpack(licht);
+    const s = afwerken(Object.assign({}, licht, entry || {}));
+    s.buitenRegio = true;
+    SV.L.scholen.push(s);
+    return s;
+  };
+  /** Laadt de scholen rond het adres en start dan de pagina (fn). Lukt het laden niet, dan start de pagina
+   *  toch, zonder scholen, met een melding. */
+  SV.start = (fn) => {
+    laad().catch((e) => { console.error(e); SV.laadFout = String(e.message || e); }).then(fn);
+  };
 
   /** Scoort de scholen met de huidige gewichten en het gekozen adres. Zonder berekende route wordt de
    *  afstand geschat uit de vogelvlucht (s.est = true). */
@@ -542,8 +606,8 @@
       `<a class="niv${!SV.needChoice && SV.niveau === n ? " on" : ""}" href="index.html?lijst=${SV.niveau === n ? active : SV.lijstVoor(n)}">${SV.esc(N.titel)}</a>`).join("");
     const tabs = SV.needChoice || SV.isBao ? "" : `<span class="tabs-lbl muted small">Interesse:</span>` + D.niveaus.so.lijsten.map((k) =>
       `<a class="tab${active === k ? " on" : ""}" href="index.html?lijst=${k}${tabQ}" title="${SV.esc(D.lijsten[k].titel)}">${SV.esc(D.lijsten[k].kort)}</a>`).join("");
-    const tagline = SV.needChoice ? "lagere en middelbare scholen in Gent vergelijken"
-      : SV.isBao ? "lagere scholen in Gent vergelijken" : "middelbare scholen in Gent en omgeving vergelijken";
+    const tagline = SV.needChoice ? "lagere en middelbare scholen in Vlaanderen vergelijken"
+      : SV.isBao ? "lagere scholen in Vlaanderen vergelijken" : "middelbare scholen in Vlaanderen vergelijken";
     el.innerHTML = `
       <div class="top">
         <div>
@@ -588,9 +652,10 @@
         const g = await res.json();
         if (!res.ok || g.fout) throw new Error(g.fout || "niet gevonden");
         SV.setOrigin(g);
-        // meteen tonen (met geschatte afstanden); de routes komen er op de achtergrond bij
+        // een ander adres = andere scholen in de buurt: de pagina opnieuw laden (met de scholen rond het nieuwe
+        // adres); de routes komen er daarna op de achtergrond bij
+        if (!SV.needChoice) { status.textContent = "Scholen in de buurt laden…"; location.reload(); return; }
         onOriginChange && onOriginChange("origin");
-        SV.ensureRoutes(onOriginChange);
       } catch (e) { status.textContent = "Fout: " + e.message; }
     };
     document.getElementById("addrGo").onclick = go;

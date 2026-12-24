@@ -22,6 +22,8 @@ import re
 import shlex
 import stat
 import sys
+import tarfile
+import tempfile
 import threading
 import tkinter as tk
 from pathlib import Path
@@ -93,6 +95,12 @@ BROUTER_URL = f"http://127.0.0.1:{BROUTER_PORT}/brouter"
 # Holds the /admin password on the Pi. Only root can read it; systemd passes it to launcher.py.
 ADMIN_ENV_FILE = "/etc/schoolvergelijk.env"
 SKIP_WEB_NAMES = {".DS_Store", "Thumbs.db"}
+# The school data of all of Flanders is thousands of small files (one per school in web/fiche, one per map tile in
+# web/regio). They go to the Pi as one archive, which is unpacked next to the live folders and then swapped in.
+BUNDLE_DIRS = ("fiche", "regio")
+# On the Pi the school data is never refreshed (the build of all of Flanders takes hours and runs on the PC); this
+# marker tells launcher.py to switch the refresh off, also for an older service unit.
+NO_REFRESH_MARKER = "data/geen_verversen"
 
 try:
     import paramiko
@@ -203,7 +211,7 @@ After=network.target
 Type=simple
 User={user}
 WorkingDirectory={remote_dir}
-ExecStart={python_bin} {remote_dir}/launcher.py --host 127.0.0.1 --port {port} --strict-port --no-browser
+ExecStart={python_bin} {remote_dir}/launcher.py --host 127.0.0.1 --port {port} --strict-port --no-browser --no-refresh
 Restart=always
 RestartSec=3
 Environment=PYTHONUNBUFFERED=1
@@ -333,8 +341,57 @@ def files_to_upload():
     for path in web.rglob("*"):
         if not path.is_file() or path.name in SKIP_WEB_NAMES or path.suffix in (".pyc", ".tmp"):
             continue
+        if path.relative_to(web).parts[0] in BUNDLE_DIRS:
+            continue   # in the archive, see make_bundle
         found.append(path)
     return found
+
+
+def make_bundle():
+    """web/fiche and web/regio as one .tar.gz (a temporary file). Returns (path, number of files)."""
+    web = PROJECT_ROOT / "web"
+    handle, path = tempfile.mkstemp(suffix=".tar.gz", prefix="schoolvergelijk-")
+    os.close(handle)
+    count = 0
+    with tarfile.open(path, "w:gz") as tar:
+        for name in BUNDLE_DIRS:
+            folder = web / name
+            if not folder.is_dir():
+                continue
+            for item in sorted(folder.iterdir()):
+                if item.is_file() and item.suffix == ".json":
+                    tar.add(str(item), arcname=f"{name}/{item.name}")
+                    count += 1
+    return path, count
+
+
+# Runs on the Pi: unpack the archive into web/.nieuw, then swap each folder in (old one removed afterwards).
+UNPACK_SCRIPT = """
+import os, shutil, sys, tarfile
+web, archive, dirs = sys.argv[1], sys.argv[2], sys.argv[3].split(',')
+new = os.path.join(web, '.nieuw')
+shutil.rmtree(new, ignore_errors=True)
+os.makedirs(new)
+with tarfile.open(archive) as tar:
+    for m in tar.getmembers():
+        if not m.isfile() or m.name.startswith('/') or '..' in m.name.split('/'):
+            raise SystemExit('unexpected entry in the archive: ' + m.name)
+    try:
+        tar.extractall(new, filter='data')
+    except TypeError:
+        tar.extractall(new)
+for d in dirs:
+    live, fresh, old = os.path.join(web, d), os.path.join(new, d), os.path.join(web, '.oud_' + d)
+    os.makedirs(fresh, exist_ok=True)
+    shutil.rmtree(old, ignore_errors=True)
+    if os.path.isdir(live):
+        os.rename(live, old)
+    os.rename(fresh, live)
+    shutil.rmtree(old, ignore_errors=True)
+shutil.rmtree(new, ignore_errors=True)
+os.remove(archive)
+print('ok')
+"""
 
 
 def data_date(head):
@@ -407,23 +464,38 @@ def upload_site(ssh, remote_dir, log):
         _mkdirs(sftp, remote_dir)
         _mkdirs(sftp, f"{remote_dir}/web")
         _mkdirs(sftp, f"{remote_dir}/data/cache")
+        with sftp.file(f"{remote_dir}/{NO_REFRESH_MARKER}", "wb") as handle:
+            handle.write(b"De schooldata wordt op de pc gebouwd en met de deploy hierheen gebracht.\n")
+        # first the school details and map tiles (one archive), then data.js and the rest
+        bundle, bundled = make_bundle()
+        try:
+            size = os.path.getsize(bundle)
+            log(f"  upload school data archive ({bundled} files, {size // 1024} kB)")
+            remote_bundle = f"{remote_dir}/data/schooldata.tar.gz"
+            sftp.put(bundle, remote_bundle)
+        finally:
+            os.remove(bundle)
+        code, out, err = ssh.run(f"python3 -c {shlex.quote(UNPACK_SCRIPT)} {shlex.quote(remote_dir + '/web')} "
+                                 f"{shlex.quote(remote_bundle)} {','.join(BUNDLE_DIRS)}", timeout=600)
+        if code != 0 or "ok" not in out:
+            raise RuntimeError(f"Unpacking the school data on the Pi failed: {(err or out).strip()[-300:]}")
+        log("  school data unpacked and swapped in (web/fiche, web/regio)")
         for local in paths:
             relative = local.relative_to(PROJECT_ROOT).as_posix()
             remote = f"{remote_dir}/{relative}"
             _mkdirs(sftp, remote.rsplit("/", 1)[0])
-            if "/fiche/" not in f"/{relative}":   # ±190 small files: summarised below
-                log(f"  upload {relative}")
+            log(f"  upload {relative}")
             sftp.put(str(local), remote)
             kept.add(remote)
         web_root = f"{remote_dir}/web"
+        bundled_roots = tuple(f"{web_root}/{d}/" for d in BUNDLE_DIRS) + (f"{web_root}/.",)
         for stale in _remote_files(sftp, web_root):
-            if stale not in kept:
+            if stale not in kept and not stale.startswith(bundled_roots):
                 log(f"  remove {stale.removeprefix(remote_dir + '/')}")
                 sftp.remove(stale)
     finally:
         sftp.close()
-    fiches = sum(1 for p in paths if "fiche" in p.parts)
-    log(f"  {len(paths)} files uploaded ({fiches} school details in web/fiche/).")
+    log(f"  {len(paths)} files and {bundled} school data files uploaded.")
 
 
 def parse_snapshot(text):
