@@ -222,7 +222,8 @@ Een ander verslag uit hetzelfde schooljaar met een andere inhoud (bv. een andere
 | Kasseien / onverhard | + 0,2 × q extra |
 
 - *q* is de schuif "kwaliteit van de fietsroute telt": 0 = alleen afstand, 1 = standaard, 2 = zwaar.
-- Een gevoelsafstand van 2,5 km of minder geeft 100 punten. Bij 20 km of meer (22 km voor de IW-lijst) zijn het 0 punten. (Een middelbare school tot 25 km ver staat wel in de lijst: wie met de bus of trein gaat, ziet ze zo nog.) Voor de lagere school: 0,8 km of minder = 100, 5 km of meer = 0.
+- Een gevoelsafstand van 2,5 km of minder geeft 100 punten (lagere school: 0,8 km). Daarna zakt de score tot 0 bij de verste school in je lijst, dus binnen de afstandsfilter en de andere filters. Die grens ligt nooit dichter dan 20 km (22 km voor de IW-lijst; lagere school: 5 km). In de stad verandert de score daardoor niet. Op het platteland, waar alle scholen ver liggen, maakt de afstand zo toch nog verschil. (Een middelbare school tot 25 km ver staat wel in de lijst: wie met de bus of trein gaat, ziet ze zo nog.)
+- De fiche van een school rekent met dezelfde afstandsfilter als de ranking. Die keuze blijft bewaard zolang het tabblad open is.
 - Een korte route wint dus, tenzij ze over slechte wegen gaat.
 - De reistijd is gerekend aan 14 km/u met de fiets, of 4,5 km/u te voet voor de lagere school.
 - Zolang een route niet berekend is, wordt ze geschat: de afstand in vogelvlucht × 1,25, met een gevoelsafstand die 27 % hoger ligt (bij q = 1). Dat zijn de medianen van 121 routes rond Gent. Zodra er minstens drie echte routes vanaf het adres zijn, rekent de schatting met hun medianen.

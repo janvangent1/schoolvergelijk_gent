@@ -472,9 +472,32 @@
     m += (r.kasseien_m || 0) * D.kas_penalty * q;
     return m / 1000;
   };
-  /** Routescore uit een gevoelsafstand in km: ≤ fiets_ok_km (2,5 km; lager: 0,8 km) = 100, fiets_max_km of meer = 0. */
+  /** Routescore uit een gevoelsafstand in km: ≤ fiets_ok_km (2,5 km; lager: 0,8 km) = 100, daarna lager tot 0 bij
+   *  SV.schaalKm: de gevoelsafstand van de verste school in je lijst, maar minstens fiets_max_km (20 km; lager: 5 km).
+   *  In de stad blijft de score zo zoals hij was; op het platteland, waar alle scholen verder liggen, maakt de
+   *  afstand ook dan nog verschil. */
   SV.okKm = SV.L.fiets_ok_km ?? 2.5;
-  SV.fietsScore = (g) => (g == null ? null : SV.clamp(((SV.L.fiets_max_km - g) / (SV.L.fiets_max_km - SV.okKm)) * 100));
+  SV.schaalKm = SV.L.fiets_max_km;
+  SV.fietsScore = (g, max = SV.schaalKm) => (g == null ? null : SV.clamp(((max - g) / (max - SV.okKm)) * 100));
+  /** De afstandsfilter van de ranking ("99" = alle, "nN" = de N dichtstbij, een getal = max. km). De keuze blijft
+   *  bewaard tijdens het bezoek, zodat de fiche met dezelfde lijst rekent als de ranking. */
+  const kmKey = () => `sv_km::${SV.lijstKey}`;
+  SV.afstandKeuze = () => {
+    try { const v = sessionStorage.getItem(kmKey()); if (v) return v; } catch (e) { /* */ }
+    return String(SV.L.km_standaard ?? 99);
+  };
+  SV.bewaarAfstand = (v) => { try { sessionStorage.setItem(kmKey(), v); } catch (e) { /* */ } };
+  /** De scholen die binnen de afstandsfilter vallen (nadat hun afstand berekend is). */
+  SV.binnenAfstand = (scholen, keuze = SV.afstandKeuze()) => {
+    const dichtst = keuze.startsWith("n") ? +keuze.slice(1) : 0;
+    const maxKm = dichtst ? Infinity : +keuze || Infinity;
+    let uit = scholen.filter((s) => !s.buitenRegio && (s.km == null || s.km <= maxKm));
+    if (dichtst && uit.length > dichtst) {
+      const km = (s) => (s.km == null ? Infinity : s.km);
+      uit = [...uit].sort((a, b) => km(a) - km(b)).slice(0, dichtst);
+    }
+    return uit;
+  };
   SV.derive = (s) => {
     const R = s.verslag.ratings || [];
     s.hasRatings = R.length > 0;
@@ -564,13 +587,15 @@
   };
 
   /** Scoort de scholen met de huidige gewichten en het gekozen adres. Zonder berekende route wordt de
-   *  afstand geschat uit de vogelvlucht (s.est = true). */
-  SV.score = (scholen, w) => {
+   *  afstand geschat uit de vogelvlucht (s.est = true). kies(scholen) geeft de scholen van je lijst (standaard:
+   *  de afstandsfilter); de verste daarvan bepaalt waar de routescore 0 wordt. Het resultaat draagt die lijst
+   *  als .gekozen (een Set). */
+  SV.score = (scholen, w, kies = SV.binnenAfstand) => {
     const tot = SV.COMP.reduce((a, c) => a + w[c.key], 0) || 1;
     const o = SV.origin();
     const f = o ? estFactors(o) : null;
     const targets = new Set(SV.routeTargets(scholen).map((s) => s.id));
-    const list = scholen.map((s) => {
+    scholen.forEach((s) => {
       const r = SV.route(s, 0);
       s.r = r;
       s.est = !r && !!f;
@@ -584,6 +609,11 @@
       } else {
         s.km = s.minuten = s.gevoel = null;
       }
+    });
+    const gekozen = new Set(kies(scholen));
+    const verste = Math.max(0, ...[...gekozen].map((s) => s.gevoel ?? 0));
+    SV.schaalKm = Math.max(SV.L.fiets_max_km, verste);
+    const list = scholen.map((s) => {
       s.sFiets = SV.fietsScore(s.gevoel);
       const val = { insp: s.sInsp, aanbod: s.sAanbod ?? 0, fiets: s.sFiets ?? 0 };
       const parts = {};
@@ -592,6 +622,7 @@
       return { s, parts, total };
     }).sort((a, b) => b.total - a.total);
     list.forEach((x, i) => { x.s.rank = i + 1; x.s.total = x.total; x.s.parts = x.parts; });
+    list.gekozen = gekozen;
     return list;
   };
 

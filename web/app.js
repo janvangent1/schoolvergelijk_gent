@@ -21,7 +21,8 @@
   kmSel.innerHTML = `<option value="99">alle</option>`
     + (LJ.dichtst_opties || []).map((n) => `<option value="n${n}">${n} dichtstbij</option>`).join("")
     + (LJ.km_opties || [5, 6, 8, 12, 16, 20]).map((k) => `<option value="${k}">≤ ${k} km</option>`).join("");
-  kmSel.value = String(LJ.km_standaard ?? 99);
+  kmSel.value = SV.afstandKeuze();
+  if (!kmSel.value) kmSel.value = String(LJ.km_standaard ?? 99);
   if (!kmSel.value) kmSel.value = "99";
   document.getElementById("f_km_lbl").firstChild.textContent = "Afstand ";
   if (BAO) document.getElementById("qLbl").textContent = "Kwaliteit van de route telt";
@@ -47,7 +48,7 @@
   filterLabel("f_tech_l", LJ.scholen.filter((s) => s.tech), "Technische scholen in deze lijst");
   filterLabel("f_a_l", LJ.scholen.filter((s) => s.eerste_graad === "A+B"), "Scholen met ook een B-stroom");
   filterLabel("f_g1_l", LJ.scholen.filter((s) => s.eerste_graad === "geen"), "Zonder eigen 1ste graad");
-  document.getElementById("noteMax").textContent = fmt(LJ.fiets_max_km);
+  document.getElementById("noteMin").textContent = fmt(LJ.fiets_max_km);
   document.getElementById("noteOk").textContent = fmt(SV.okKm, 1);
   document.getElementById("noteNeutral").textContent = fmt(SV.neutralInsp);
   document.getElementById("noteNeutralNeg").textContent = fmt(SV.clamp(SV.neutralInsp - 20));
@@ -76,8 +77,7 @@
   function scored() {
     const w = readWeights();
     const kmVal = document.getElementById("f_km").value;
-    const dichtst = kmVal.startsWith("n") ? +kmVal.slice(1) : 0;
-    const maxKm = dichtst ? 99 : +kmVal;
+    SV.bewaarAfstand(kmVal);
     const showTech = document.getElementById("f_tech").checked;
     const onlyA = document.getElementById("f_a").checked;
     const showOld = document.getElementById("f_old").checked;
@@ -85,16 +85,14 @@
     const net = BAO ? document.getElementById("f_net").value : "";
     const meth = BAO ? document.getElementById("f_meth").value : "";
     const kleuter = BAO && document.getElementById("f_kl").checked;
-    const all = SV.score(LJ.scholen, w);
-    const list = all.filter(({ s }) => (s.km == null || s.km <= maxKm) && (showTech || !s.tech) && (showOld || !s.old)
+    // je lijst: eerst de andere filters, dan de afstandsfilter (de N dichtstbij tellen na de andere filters);
+    // de verste school van die lijst bepaalt waar de routescore 0 wordt
+    const kies = (scholen) => SV.binnenAfstand(scholen.filter((s) => (showTech || !s.tech) && (showOld || !s.old)
       && (!onlyA || s.eerste_graad !== "A+B") && (!onlyG1 || s.eerste_graad !== "geen")
       && (!net || s.net === net) && (!kleuter || s.kleuter === "ja")
-      && (!meth || (meth === "*" ? !!s.methode : meth === "-" ? !s.methode : s.methode === meth)));
-    if (dichtst && list.length > dichtst) {
-      const km = (x) => (x.s.km == null ? Infinity : x.s.km);
-      const binnen = new Set([...list].sort((a, b) => km(a) - km(b)).slice(0, dichtst));
-      for (let i = list.length - 1; i >= 0; i--) if (!binnen.has(list[i])) list.splice(i, 1);
-    }
+      && (!meth || (meth === "*" ? !!s.methode : meth === "-" ? !s.methode : s.methode === meth))), kmVal);
+    const all = SV.score(LJ.scholen, w, kies);
+    const list = all.filter(({ s }) => all.gekozen.has(s));
     list.forEach((x, i) => { x.s.rank = i + 1; });
     LJ.scholen.forEach((s) => { if (!list.find((x) => x.s === s)) s.rank = null; });
     return list;
@@ -438,7 +436,7 @@
     scatterW = bw;
     const Wd = Math.max(340, Math.min(960, bw)), H = Wd < 520 ? 340 : 380, m = { l: 44, r: 16, t: 14, b: 40 };
     const pts = list.map((x) => x.s).filter((s) => s.r);
-    const xMax = Math.max(LJ.fiets_max_km, Math.ceil(Math.max(...pts.map((s) => s.gevoel), 1)));
+    const xMax = Math.max(Math.ceil(SV.schaalKm), Math.ceil(Math.max(...pts.map((s) => s.gevoel), 1)));
     const x = (v) => m.l + (v / xMax) * (Wd - m.l - m.r);
     const y = (v) => H - m.b - (v / 100) * (H - m.t - m.b);
     let g = "";
@@ -607,6 +605,7 @@
   function renderAll() {
     if (!SV.ready()) return;
     current = scored();
+    document.getElementById("noteMax").textContent = fmt(SV.schaalKm, 1);
     if (!state.sel || !current.find((x) => x.s.id === state.sel)) state.sel = current[0] ? current[0].s.id : null;
     renderRanking(current); renderShortlist(); renderRouteBars(current); renderMatrix(current); renderScatter(current); renderDetail(); drawMap();
     if (document.body.dataset.view === "bezoeken") renderKalender();
